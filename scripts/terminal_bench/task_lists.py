@@ -13,6 +13,8 @@ import tomllib
 from typing import Any
 
 LISTS_FILE = Path(__file__).with_name("task_lists.json")
+# Short tasks of our own, kept in this repository.
+QUALITY_DIR = Path(__file__).parent.resolve() / "quality"
 LIST_SIZES = {"pilot": 5, "quick": 15}
 _MEMORY_MB = 4096
 
@@ -42,8 +44,12 @@ def load_lists() -> dict[str, Any]:
     return json.loads(LISTS_FILE.read_text(encoding="utf-8"))
 
 
-def resolve_tasks(selection: str, tasks_dir: Path) -> list[Path]:
+def resolve_tasks(selection: str, tasks_dir: Path | None) -> list[Path]:
     """Directories of a named list, or of comma-separated task names."""
+    if selection == "quality":
+        return sorted(path.parent for path in QUALITY_DIR.glob("*/task.toml"))
+    if tasks_dir is None:
+        raise ValueError(f"--tasks {selection} needs --tasks-dir")
     if selection in LIST_SIZES:
         names = load_lists()[selection]
     else:

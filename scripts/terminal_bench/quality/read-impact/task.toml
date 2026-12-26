@@ -1,0 +1,22 @@
+schema_version = "2.0"
+artifacts = ["/app"]
+
+[task]
+name = "vibe-quality/read-impact"
+description = "List the files a rename really touches."
+
+[metadata]
+family = "understanding"
+answer_max_words = 60
+
+[agent]
+timeout_sec = 600.0
+
+[verifier]
+timeout_sec = 60.0
+
+[environment]
+build_timeout_sec = 300.0
+cpus = 1
+memory_mb = 2048
+storage_mb = 4096

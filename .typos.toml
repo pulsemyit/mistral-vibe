@@ -62,4 +62,6 @@ extend-exclude = [
   "vibe/cli-rust/vendor/**",
   # Vim parity cases: Vim key sequences and the word fragments they leave.
   "vibe/cli-rust/tests/units/vim_parity/cases.jsonl",
+  # Tasks written in French.
+  "scripts/terminal_bench/quality/write-*-fr/**",
 ]

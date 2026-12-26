@@ -1,0 +1,11 @@
+a41c0de feat: export to Parquet with `--format parquet`
+b7720f1 refactor: move the parser to its own package
+c09ab3e fix: dates before 1970 were exported as empty cells
+d1f55a2 feat: `--watch` exports again when the source changes
+e83b6c4 chore: update the linter
+f2204d9 feat!: rename `--out` to `--output`; `--out` now fails
+0c9e7b8 fix: a file name with spaces no longer stops the export
+17ad3f6 revert: "feat: `--watch` exports again when the source changes"
+28be410 test: cover the CSV writer
+39cf521 feat!: drop Python 3.10; Python 3.11 is the oldest supported
+4ad0632 ci: cache the dependencies

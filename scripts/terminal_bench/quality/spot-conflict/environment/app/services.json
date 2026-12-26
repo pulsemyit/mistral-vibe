@@ -1,0 +1,9 @@
+{
+  "checkout": {"critical": true, "calls": ["payment"]},
+  "payment": {"critical": true, "calls": ["ledger"]},
+  "login": {"critical": true, "calls": []},
+  "ledger": {"critical": false, "calls": []},
+  "search": {"critical": false, "calls": []},
+  "mail": {"critical": false, "calls": []},
+  "reviews": {"critical": false, "calls": []}
+}

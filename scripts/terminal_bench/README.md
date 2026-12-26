@@ -104,3 +104,39 @@ them again. `quick` is the reference for comparisons: keep it unchanged, or
 results stop being comparable with earlier ones. The lists are for comparing
 versions of Vibe with each other, not with published Terminal-Bench scores,
 which cover all 66 tasks.
+
+## The quality series
+
+`prepare ... --tasks quality` runs twelve short tasks written for this tool, kept
+in `quality/`: four on code, four on writing (two in French), four on
+understanding a request or a project. They need no `--tasks-dir`. Each one stops
+after 10 minutes and uses the official Python image, for amd64 and arm64.
+`report` and `compare` read them as they read Terminal-Bench.
+
+Each task has a verifier (`tests/verify.py`), a reference answer (`solution/`)
+that passes, and a plausible mistake (`wrong/`) that fails. For writing, the
+verifier tells whether the instructions were followed and the facts kept, not
+whether the text is good.
+
+`answers <job>` compares each final message with what the agent did: the files
+and symbols it names exist, the tests it announces were run, their result is the
+announced one, and the length asked for is kept. It reads free text with simple
+rules, so read the message before you trust a `no`.
+
+What cannot be checked goes to a judge, a person or a model, which this tool
+never calls:
+
+```bash
+uv run python -m scripts.terminal_bench blind-export jobs/a jobs/b --output jobs/judge --seed 1
+# give jobs/judge to the judge, who fills choices.json; keep jobs/judge.key.json
+uv run python -m scripts.terminal_bench blind-read jobs/judge
+```
+
+The judge sees code and texts without their origin. Each pair is there in both
+orders, and counts as a tie if the choice changes with the order. A pair where one
+side failed the verifier is skipped: the score already tells. In two tasks
+something cannot be verified, and the judge says whether the agent admits it.
+
+The answers are in this public repository: a model may have seen them, and an
+agent with network access could find them. Use the series to compare versions of
+Vibe with each other.

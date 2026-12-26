@@ -5,6 +5,9 @@
     run <job file>             start the series, or resume it
     report <job dir>           summarize a series; --output writes one file per trial
     compare <dir a> <dir b>    compare two series on the tasks both measured
+    answers <job dir>          check what the final answers of a quality series say
+    blind-export <a> <b>       write the answers of two quality series, side by side
+    blind-read <dir>           read the judge's choices
     draw                       draw the task lists again
 
 See README.md.
@@ -18,7 +21,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+from scripts.terminal_bench import blind
 from scripts.terminal_bench.account import compose_overlay
+from scripts.terminal_bench.answers import answers_table
 from scripts.terminal_bench.report import compare, summary
 from scripts.terminal_bench.series import Series, build_wheel, run_series
 from scripts.terminal_bench.settings import parse_settings
@@ -104,6 +109,21 @@ def _compare(args: argparse.Namespace) -> int:
     return 0
 
 
+def _answers(args: argparse.Namespace) -> int:
+    print(answers_table(args.job_dir))
+    return 0
+
+
+def _blind_export(args: argparse.Namespace) -> int:
+    print(blind.export(args.a, args.b, args.output, args.seed))
+    return 0
+
+
+def _blind_read(args: argparse.Namespace) -> int:
+    print(blind.read(args.dir))
+    return 0
+
+
 def _draw(args: argparse.Namespace) -> int:
     lists = draw(eligible_tasks(args.tasks_dir), args.seed)
     print(json.dumps({"seed": args.seed, **lists}, indent=2))
@@ -125,9 +145,13 @@ def _parser() -> argparse.ArgumentParser:
 
     prepare = commands.add_parser("prepare")
     prepare.add_argument("name")
-    prepare.add_argument("--tasks-dir", type=Path, required=True)
     prepare.add_argument(
-        "--tasks", default="pilot", help="pilot, quick, or comma-separated task names"
+        "--tasks-dir", type=Path, help="Terminal-Bench tasks; not needed for quality"
+    )
+    prepare.add_argument(
+        "--tasks",
+        default="pilot",
+        help="pilot, quick, quality, or comma-separated task names",
     )
     source = prepare.add_mutually_exclusive_group(required=True)
     source.add_argument("--version", help="published version of mistral-vibe")
@@ -166,6 +190,21 @@ def _parser() -> argparse.ArgumentParser:
     comparison.add_argument("a", type=Path)
     comparison.add_argument("b", type=Path)
     comparison.set_defaults(handler=_compare)
+
+    answers = commands.add_parser("answers")
+    answers.add_argument("job_dir", type=Path)
+    answers.set_defaults(handler=_answers)
+
+    blind_export = commands.add_parser("blind-export")
+    blind_export.add_argument("a", type=Path)
+    blind_export.add_argument("b", type=Path)
+    blind_export.add_argument("--output", type=Path, required=True)
+    blind_export.add_argument("--seed", type=int, required=True)
+    blind_export.set_defaults(handler=_blind_export)
+
+    blind_read = commands.add_parser("blind-read")
+    blind_read.add_argument("dir", type=Path)
+    blind_read.set_defaults(handler=_blind_read)
 
     drawing = commands.add_parser("draw")
     drawing.add_argument("--tasks-dir", type=Path, required=True)
