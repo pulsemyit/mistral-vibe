@@ -80,6 +80,7 @@ SETTING_GROUPS: tuple[tuple[str, str, frozenset[str]], ...] = (
             "wake_on_process_end",
             "max_goal_token_budget",
             "enable_verification_reminder",
+            "enable_result_review",
         }),
     ),
     (

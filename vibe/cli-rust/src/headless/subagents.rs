@@ -9,10 +9,13 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::headless_run::StopRequests;
-use crate::run_export::{RunSubagent, RunSubagentStatus, RunUsage, SubagentReport};
+use crate::run_export::{
+    RunResultReview, RunSubagent, RunSubagentStatus, RunUsage, SubagentReport,
+};
 use crate::server::{
-    method, notification, Client, Notification, SubagentInterruptResult, SubagentRun,
-    SubagentsInterruptResponse, SubagentsReadResponse, SubagentsWaitResponse,
+    method, notification, Client, Notification, ResultReviewRun, SubagentInterruptResult,
+    SubagentRun, SubagentUsage, SubagentsInterruptResponse, SubagentsReadResponse,
+    SubagentsWaitResponse,
 };
 
 /// One `session/subagents/wait` request's timeout; the run waits as many as it takes.
@@ -94,14 +97,14 @@ pub async fn stop_subagents(
     results
 }
 
-/// The session's subagents for the report, read by `ends` with time left to
+/// The session's subagents and result reviews for the report, read by `ends` with time left to
 /// stop the session. One whose store does not answer in time is listed
 /// without its usage; none are when they cannot be read at all.
 pub async fn read_subagents(
     client: &Client,
     session_id: &str,
     ends: Instant,
-) -> Vec<SubagentReport> {
+) -> (Vec<SubagentReport>, Option<RunResultReview>) {
     let timeout_ms = millis_until(ends, READ_MARGIN).min(READ_TIMEOUT_CAP_MS);
     let params = json!({ "sessionId": session_id, "timeoutMs": timeout_ms });
     let read = client.request(method::SESSION_SUBAGENTS_READ, params);
@@ -109,22 +112,25 @@ pub async fn read_subagents(
         Ok(Ok(value)) => serde_json::from_value::<SubagentsReadResponse>(value),
         Ok(Err(error)) => {
             tracing::warn!("Could not read the session's subagents: {error:#}");
-            return Vec::new();
+            return (Vec::new(), None);
         }
         Err(_) => {
             tracing::warn!("The session's subagents were not read within the grace");
-            return Vec::new();
+            return (Vec::new(), None);
         }
     };
     match response {
-        Ok(response) => response
-            .subagents
-            .into_iter()
-            .map(subagent_report)
-            .collect(),
+        Ok(response) => (
+            response
+                .subagents
+                .into_iter()
+                .map(subagent_report)
+                .collect(),
+            response.result_review.map(result_review_report),
+        ),
         Err(error) => {
             tracing::warn!("Unreadable session subagents: {error}");
-            Vec::new()
+            (Vec::new(), None)
         }
     }
 }
@@ -147,18 +153,35 @@ pub fn subagent_report(run: SubagentRun) -> SubagentReport {
             spawn_call_id: run.spawn_call_id,
             status,
             model: run.model,
-            usage: run.usage.map(|usage| RunUsage {
-                input_tokens: usage.input_tokens,
-                output_tokens: usage.output_tokens,
-                cached_input_tokens: usage.cached_input_tokens,
-                total_tokens: usage.total_tokens,
-            }),
+            usage: run.usage.map(run_usage),
             cost_usd: run.cost_usd,
             pricing_model: run.pricing_model,
             pricing_fallback: run.pricing_fallback,
             steps: run.steps,
             journal_dir: None,
         },
+    }
+}
+
+fn result_review_report(run: ResultReviewRun) -> RunResultReview {
+    RunResultReview {
+        reviews: run.reviews,
+        sent_back: run.sent_back,
+        failed: run.failed,
+        remarks: run.remarks,
+        restored_files: run.restored_files,
+        usage: run_usage(run.usage),
+        cost_usd: run.cost_usd,
+        steps: run.steps,
+    }
+}
+
+fn run_usage(usage: SubagentUsage) -> RunUsage {
+    RunUsage {
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+        cached_input_tokens: usage.cached_input_tokens,
+        total_tokens: usage.total_tokens,
     }
 }
 

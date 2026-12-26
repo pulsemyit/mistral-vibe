@@ -48,6 +48,7 @@ pub(super) async fn build_report(
     let mut warnings = None;
     let mut rt_config = None;
     let mut subagents = Vec::new();
+    let mut result_review = None;
     if let (Some(client), Some(session_id)) = (&client, &session_id) {
         // Read runtime for final stats and session log path.
         let runtime_params = RuntimeReadParams {
@@ -84,7 +85,7 @@ pub(super) async fn build_report(
         }
 
         // Read while the session is live: stopping it closes its subagents.
-        subagents = read_subagents(client, session_id, grace_ends).await;
+        (subagents, result_review) = read_subagents(client, session_id, grace_ends).await;
     }
 
     // The run's own warnings come after the runtime's.
@@ -128,6 +129,7 @@ pub(super) async fn build_report(
         final_response,
         session_dir,
         subagents,
+        result_review,
     }
 }
 

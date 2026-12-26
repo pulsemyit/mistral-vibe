@@ -81,6 +81,36 @@ def test_an_exports_warnings_are_written_and_read_back(tmp_path: Path) -> None:
     assert RunExport.model_validate(written).warnings == warnings
 
 
+def test_the_result_reviews_are_exported_only_when_there_were_some(
+    tmp_path: Path,
+) -> None:
+    export = _export(None)
+    path = write_run_export(tmp_path, export)
+    assert "result_review" not in json.loads(path.read_text(encoding="utf-8"))
+
+    # As the CLI writes it.
+    written = json.loads(path.read_text(encoding="utf-8")) | {
+        "result_review": {
+            "reviews": 2,
+            "sent_back": 1,
+            "failed": 0,
+            "remarks": 1,
+            "restored_files": 0,
+            "usage": {
+                "input_tokens": 500,
+                "output_tokens": 20,
+                "cached_input_tokens": 100,
+                "total_tokens": 520,
+            },
+            "cost_usd": 0.002,
+            "steps": 7,
+        }
+    }
+    read = RunExport.model_validate(written)
+
+    assert read.model_dump(mode="json")["result_review"] == written["result_review"]
+
+
 def test_copied_journal_has_its_config_redacted(tmp_path: Path) -> None:
     """*Prepare*: A session directory whose metadata holds a config with
     secrets, beside a message log.

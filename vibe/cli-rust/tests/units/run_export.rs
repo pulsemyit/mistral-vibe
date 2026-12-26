@@ -2,8 +2,8 @@
 
 use serde_json::{json, Value};
 use vibe_rs::run_export::{
-    turn_stop_from_turn, RunError, RunExport, RunLimits, RunOutcome, RunResult, RunUsage,
-    RunWarning, TurnStop,
+    turn_stop_from_turn, RunError, RunExport, RunLimits, RunOutcome, RunResult, RunResultReview,
+    RunUsage, RunWarning, TurnStop,
 };
 use vibe_rs::server::PublicTurn;
 
@@ -138,6 +138,21 @@ fn run_export_serialization_matches_export_contract() {
         },
         exit_code: 3,
         subagents: None,
+        result_review: Some(RunResultReview {
+            reviews: 2,
+            sent_back: 1,
+            failed: 0,
+            remarks: 1,
+            restored_files: 0,
+            usage: RunUsage {
+                input_tokens: 500,
+                output_tokens: 20,
+                cached_input_tokens: 100,
+                total_tokens: 520,
+            },
+            cost_usd: 0.002,
+            steps: 7,
+        }),
     };
     let json = serde_json::to_value(&export).unwrap();
     assert_eq!(json["outcome"], "turn_limit");
@@ -145,6 +160,8 @@ fn run_export_serialization_matches_export_contract() {
     assert_eq!(json["error"]["message"], "limit reached");
     assert_eq!(json["schema_version"], 1);
     assert_eq!(json["vibe_version"], "2.25.8");
+    assert_eq!(json["result_review"]["sent_back"], 1);
+    assert_eq!(json["result_review"]["usage"]["total_tokens"], 520);
     assert_eq!(json["exit_code"], 3);
     assert_eq!(json["journal_dir"], Value::Null);
     assert_eq!(json["limits"]["max_turns"], 5);
@@ -475,6 +492,7 @@ fn write_run_export_replaces_an_existing_export() {
         limits: RunLimits::default(),
         exit_code: 0,
         subagents: None,
+        result_review: None,
     };
 
     let root = tempfile::tempdir().unwrap();
