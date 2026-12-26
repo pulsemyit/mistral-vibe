@@ -340,6 +340,63 @@ fn pending_steering_defers_the_repeated_failure_stop() {
 }
 
 ///
+/// *Prepare*: Two sessions, with the repeated-failure note on and off, in which the model made a
+/// `read_file` call that failed.
+/// *Do*: The model makes the same call again, and it fails the same way.
+/// *Assert*: With the note on, the model reads it after the second result only; off, never. Core
+/// asks the model again either way.
+///
+#[test]
+fn a_repeated_failure_is_noted_for_the_model_only_when_the_setting_is_on() {
+    for note in [true, false] {
+        // Prepare
+        let turn_id = "turn-noted-failure";
+        let mut harness_config = config();
+        harness_config.settings.turn.note_repeated_tool_failures = note;
+        // Off, the settings are the ones written before the setting existed.
+        let turn_settings = serde_json::to_value(&harness_config.settings.turn).unwrap();
+        assert_eq!(
+            turn_settings.get("note_repeated_tool_failures").is_some(),
+            note
+        );
+        let mut runtime = SynchronousRuntime::new(harness_config);
+        let arguments = json!({"path": "notes.txt"});
+        let completion = runtime.start_turn(turn_id, "read the notes");
+        let tool = call_read_file(
+            &mut runtime,
+            turn_id,
+            &completion,
+            "call-1",
+            arguments.clone(),
+        );
+        let completion = fail_and_continue(&mut runtime, turn_id, &tool, READ_ERROR, 1, 1);
+        assert!(!completion.to_string().contains("[Note:"), "{completion}");
+        let first = completion.clone();
+        let tool = call_read_file(&mut runtime, turn_id, &completion, "call-2", arguments);
+
+        // Do
+        let completion = fail_and_continue(&mut runtime, turn_id, &tool, READ_ERROR, 2, 1);
+
+        // Assert
+        assert_eq!(
+            completion.to_string().matches("[Note:").count(),
+            usize::from(note),
+            "{completion}"
+        );
+        if !note {
+            // Off, the model reads both results alike, with nothing added.
+            for request in [&first, &completion] {
+                let result = &request["model_input"]["messages"]["messages"]
+                    .as_array()
+                    .and_then(|messages| messages.last())
+                    .expect("the request holds the result")["content"];
+                assert_eq!(*result, json!([{"type": "text", "text": READ_ERROR}]));
+            }
+        }
+    }
+}
+
+///
 /// *Prepare*: A notification arrives while the same `read_file` call runs a third time, after
 /// two identical failures.
 /// *Do*: The call fails the same way.

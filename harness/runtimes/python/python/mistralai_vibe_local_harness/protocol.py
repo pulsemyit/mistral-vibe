@@ -494,6 +494,11 @@ class RustTurnSettings(RustProtocolModel):
     max_identical_tool_failures: Annotated[int, Field(gt=0)] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Omitted while off, as Core omits it, so configs and digests recorded
+    # before the setting existed still match.
+    note_repeated_tool_failures: bool = Field(
+        default=False, exclude_if=lambda value: not value
+    )
     # Omitted while disabled, as Core omits it, so configs and digests recorded
     # before the setting existed still match.
     output_limit_recovery: RustOutputLimitRecovery = Field(

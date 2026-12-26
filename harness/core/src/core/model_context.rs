@@ -160,6 +160,23 @@ impl ModelContext {
         }
     }
 
+    /// Adds `block` to the newest tool result. Only for a result the running transition
+    /// appended, which the host has not read yet.
+    pub(crate) fn append_to_newest_tool_result(&mut self, block: ContentBlock) {
+        let newest = self
+            .messages
+            .iter_mut()
+            .rev()
+            .find_map(|stored| match &mut stored.message {
+                Message::Tool { content, .. } => Some(content),
+                _ => None,
+            });
+        if let Some(content) = newest {
+            content.push(block);
+            self.mark_appended();
+        }
+    }
+
     /// Replaces history with a compacted form that becomes Turn 0. A Turn in progress
     /// continues in that group, and later Turns count up from it. The group is unlabelled until
     /// [`Self::label_compacted_turn`] names its Turn.

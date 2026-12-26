@@ -3566,6 +3566,7 @@ class HarnessProcess:
                         ),
                         turn=RustTurnSettings(
                             max_iterations=max_iterations,
+                            note_repeated_tool_failures=config.repeated_tool_failure_note,
                             # A cut-off answer is discarded and asked for again
                             # with feedback, at most this many times a turn.
                             output_limit_recovery=(

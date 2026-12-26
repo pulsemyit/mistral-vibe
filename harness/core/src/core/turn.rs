@@ -937,6 +937,9 @@ fn apply_tool_batch_transition(
             state
                 .context
                 .extend_current_turn(messages.into_iter().map(StoredMessage::visible));
+            if state.config().settings.turn.note_repeated_tool_failures {
+                repeated_tool_failure::note_repeat(&mut state.context);
+            }
             state.mark_model_input_ready()?;
             let turn_settings = &state.config().settings.turn;
             let program_calls = state.require_active()?.program_calls.as_slice();
