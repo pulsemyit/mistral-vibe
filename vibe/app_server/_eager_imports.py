@@ -115,6 +115,7 @@ EAGER_IMPORTS: tuple[str, ...] = (
     "vibe._thread_stack",
     "vibe.app_server._agent_socket",
     "vibe.app_server._agents_md_hooks",
+    "vibe.app_server._verification_reminder",
     "vibe.app_server._cached_layers",
     "vibe.app_server._completion_attribution",
     "vibe.app_server._completion_facts",

@@ -1773,12 +1773,21 @@ class HarnessProcess:
             # matching binding is merged into every session's compiled
             # hooks at context build (see merge_agents_md_hook).
             from vibe.app_server._agents_md_hooks import agents_md_hook_handlers
+            from vibe.app_server._verification_reminder import (
+                verification_hook_handlers,
+            )
 
             try:
                 builtin_hooks = agents_md_hook_handlers(self.harness_files)
+                verification = verification_hook_handlers()
                 cast(Any, candidate).configure_hook_handlers(
                     replace(
                         builtin_hooks,
+                        post_tool_call={
+                            **builtin_hooks.post_tool_call,
+                            **verification.post_tool_call,
+                        },
+                        post_agent_turn=verification.post_agent_turn,
                         pre_agent_turn={
                             **builtin_hooks.pre_agent_turn,
                             SESSION_START_CONTEXT_BINDING_ID: session_start_context_handler(
@@ -2512,6 +2521,7 @@ class HarnessProcess:
             ProvidedToolNames,
             UnifiedPermissionResolver,
         )
+        from vibe.app_server._verification_reminder import merge_verification_hooks
         from vibe.app_server.smart_approve import (
             ClassifierRoute,
             ClassifierRoutes,
@@ -3838,6 +3848,8 @@ class HarnessProcess:
             )
             hooks = merge_client_hooks(hooks, session_client_hooks)
             hooks = merge_agents_md_hook(hooks)
+            if config.enable_verification_reminder:
+                hooks = merge_verification_hooks(hooks)
             scoped_post_agent_hooks, main_post_agent_hooks = _post_agent_hook_counts(
                 hook_result, plugin_hooks, session_client_hooks
             )
