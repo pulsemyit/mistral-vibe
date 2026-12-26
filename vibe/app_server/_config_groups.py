@@ -125,6 +125,7 @@ SETTING_GROUPS: tuple[tuple[str, str, frozenset[str]], ...] = (
             "pr_auto_merge_new_prs",
             "include_commit_signature",
             "include_project_context",
+            "environment_report",
             "project_context",
         }),
     ),

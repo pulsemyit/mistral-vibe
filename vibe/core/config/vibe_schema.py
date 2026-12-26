@@ -1756,6 +1756,14 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
         description="Retired: accepted for older configs, with no effect.",
     )
     include_project_context: Annotated[bool, WithReplaceMerge()] = True
+    environment_report: Annotated[bool, WithReplaceMerge()] = Field(
+        default=False,
+        description=(
+            "Give a new session's first message a short report of the machine:"
+            " system, resources, tools with their versions and the first entries"
+            " of the working directory."
+        ),
+    )
     include_prompt_detail: Annotated[bool, WithReplaceMerge()] = Field(
         default=True,
         deprecated="No longer used; remove this setting from your config.",
