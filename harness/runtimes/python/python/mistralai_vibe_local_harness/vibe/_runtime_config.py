@@ -562,6 +562,10 @@ class LocalRuntimeAdapterConfig:
     shell: str | None = None
     process_authority: ProcessAuthority = "disabled"
     release_processes_on_completion: Callable[[str], bool] | None = None
+    # A bash command still running at its timeout, or that left processes
+    # running, goes on as a background process instead of being killed. Only on
+    # a POSIX host, in a Session that runs background processes.
+    keep_timed_out_commands: bool = False
     bypass_approval: bool = False
     # "classify" routes the call through the smart-approve risk classifier at
     # dispatch time; unlike the frozen ask/allow/deny gates it can be flipped on
@@ -841,6 +845,7 @@ _LOCAL_RUNTIME_ADAPTER_BEHAVIOR_FIELDS = frozenset({
     "shell",
     "process_authority",
     "release_processes_on_completion",
+    "keep_timed_out_commands",
     "bypass_approval",
     "tool_modes",
     "provided_tool_mode",

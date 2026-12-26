@@ -23,6 +23,10 @@ from mistralai_vibe_local_harness.protocol import (
     RustToolSuccessResult,
 )
 from mistralai_vibe_local_harness.vibe import _sandbox_helper
+from mistralai_vibe_local_harness.vibe._kept_commands import (
+    KeepCommand,
+    collect_or_keep,
+)
 from mistralai_vibe_local_harness.vibe._runtime_config import (
     LocalRuntimeAdapterConfig,
     ToolOutputDelta,
@@ -193,6 +197,7 @@ async def execute_shell_tool(
     session: ShellSession | None = None,
     timeout_advice: str | None = None,
     output_sink: ToolOutputSink | None = None,
+    keep: KeepCommand | None = None,
 ) -> RustToolSucceededEvent | RustToolFailedEvent:
     """Run a bash tool call, in ``session`` when given; see ``ShellSession``.
 
@@ -202,6 +207,8 @@ async def execute_shell_tool(
     ``output_sink`` gets the command's output while it runs, for display only;
     see ``ToolOutputEmitter``. A command in a sandbox does not stream: its
     helper returns the output once the command ended.
+
+    ``keep`` takes over a command that outlives the call; see ``run_bash``.
     """
     try:
         if action.call.name != "file_system.bash":
@@ -224,6 +231,7 @@ async def execute_shell_tool(
             session=session,
             timeout_advice=timeout_advice,
             on_output=None if emitter is None else emitter.feed,
+            keep=keep,
         )
         ended = True
         return _succeeded(action, result.model_dump(mode="json"))
@@ -241,6 +249,7 @@ async def run_bash(
     session: ShellSession | None = None,
     timeout_advice: str | None = None,
     on_output: Callable[[str], None] | None = None,
+    keep: KeepCommand | None = None,
 ) -> BashResult:
     """Run a bash command where the workspace lives.
 
@@ -249,13 +258,27 @@ async def run_bash(
     ``config.env`` is passed in. A command that runs past its timeout is
     stopped, and the result has what it printed until then; see
     ``_sandbox_helper.collect_bash``, also for ``timeout_advice`` and
-    ``on_output``, which a command in a sandbox never calls.
+    ``on_output``, which a command in a sandbox never calls. With ``keep``, a
+    command on a POSIX host is offered to it instead of being stopped; see
+    ``collect_or_keep``.
     """
     if config.sandbox is not None:
         return await _run_bash_in_sandbox(
             args, config, config.sandbox, session=session, timeout_advice=timeout_advice
         )
     spawned = await _spawn_bash_command(args.command, config)
+    if keep is not None and config.command_environment == "unix":
+        return BashResult.model_validate(
+            await collect_or_keep(
+                spawned.process,
+                command=args.command,
+                timeout_seconds=args.timeout_seconds,
+                keep=keep,
+                output_encoding=spawned.output_encoding,
+                timeout_advice=timeout_advice or "",
+                on_output=on_output,
+            )
+        )
     return BashResult.model_validate(
         await _sandbox_helper.collect_bash(
             spawned.process,

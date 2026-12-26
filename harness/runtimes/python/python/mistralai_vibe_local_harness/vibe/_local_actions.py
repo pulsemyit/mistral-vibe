@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
+from functools import partial
 import hashlib
 import logging
 from pathlib import Path
@@ -84,6 +85,7 @@ from mistralai_vibe_local_harness.vibe._completion import (
 )
 from mistralai_vibe_local_harness.vibe._file_tools import execute_file_tool
 from mistralai_vibe_local_harness.vibe._hook_matcher import qualified_tool_name
+from mistralai_vibe_local_harness.vibe._kept_commands import CommandKeeper, KeepCommand
 from mistralai_vibe_local_harness.vibe._mcp_apps import MCPAppToolDenied
 from mistralai_vibe_local_harness.vibe._oversized_results import saved_if_oversized
 from mistralai_vibe_local_harness.vibe._paths import PRIVATE_DIRECTORY_MODE, is_windows
@@ -841,6 +843,7 @@ class _LocalActionState:
         # Whether background processes run in this Session now; see
         # ``configure_background_processes``.
         self._runs_background_processes: Callable[[], bool] = lambda: False
+        self._command_keeper: CommandKeeper | None = None
         self._program_time_budget_ms: Callable[[], int | None] = lambda: None
         self._parent_session_id = parent_session_id
         self._config = self._session_config(config)
@@ -942,15 +945,33 @@ class _LocalActionState:
         """
         self._before_model_step = hook
 
-    def configure_background_processes(self, runs: Callable[[], bool]) -> None:
+    def configure_background_processes(
+        self, runs: Callable[[], bool], *, keeper: CommandKeeper | None = None
+    ) -> None:
         """Say how to tell whether background processes run in this Session.
 
         Only then does a timed-out command's note advise starting long
         work as a background process, as the Core bash description does. Asked
         at each timeout, so the note follows a reconfigure, such as `/reload`,
         that turns them off or on.
+
+        ``keeper`` takes over a bash command that outlives its call, in a Session
+        that keeps them (``keep_timed_out_commands``).
         """
         self._runs_background_processes = runs
+        self._command_keeper = keeper
+
+    def _keep_command(
+        self, action: RustRuntimeBuiltinToolCallAction
+    ) -> KeepCommand | None:
+        keeper = self._command_keeper
+        if (
+            keeper is None
+            or not self._config.keep_timed_out_commands
+            or not self._runs_background_processes()
+        ):
+            return None
+        return partial(keeper, action)
 
     def configure_program_time_budget(
         self, budget_ms: Callable[[], int | None]
@@ -1399,6 +1420,7 @@ class _LocalActionState:
                             command_environment=self._config.command_environment,
                         ),
                         output_sink=self._tool_output_sink,
+                        keep=self._keep_command(action),
                     ),
                     action.action_id,
                 )

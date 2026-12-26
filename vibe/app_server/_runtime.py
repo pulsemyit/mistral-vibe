@@ -100,6 +100,7 @@ from vibe.app_server._host_hooks import (
 from vibe.app_server._http_pool import utility_completion_backend_for
 from vibe.app_server._ignored_tool_settings import ignored_tool_settings
 from vibe.app_server._imports import build_local_imports_service
+from vibe.app_server._kept_commands import keeps_commands, with_kept_command_guidance
 from vibe.app_server._large_output_limits import (
     LARGE_OUTPUT_MAX_TOKENS,
     LARGE_OUTPUT_VISIBLE_TOKENS,
@@ -662,6 +663,11 @@ def _build_unified_system_instructions(  # noqa: PLR0913 - one input per prompt 
     sorted_skills = tuple(sorted(set(loadable_skills)))
     auto_worktree = config.auto_worktree if worktree_rule else False
     shows_images = _shows_images(config, model)
+    keeps_timed_out_commands = keeps_commands(
+        config,
+        command_environment=command_environment,
+        sandboxed=sandbox_workspace is not None,
+    )
     use_minimal_harness_prompt = (
         config.experimental_minimal_harness_prompt
         if minimal_harness_prompt is None
@@ -699,8 +705,9 @@ def _build_unified_system_instructions(  # noqa: PLR0913 - one input per prompt 
             if apply_shell_guidance
             else root_instructions
         )
-        text = _with_process_lifecycle_guidance(
-            text, release_processes, process_end_wake
+        text = with_kept_command_guidance(
+            _with_process_lifecycle_guidance(text, release_processes, process_end_wake),
+            keeps=keeps_timed_out_commands,
         )
         if local_desktop:
             text = f"{text}\n\n{_DESKTOP_FILE_LINK_INSTRUCTIONS.strip()}"
@@ -732,6 +739,7 @@ def _build_unified_system_instructions(  # noqa: PLR0913 - one input per prompt 
             local_desktop,
             process_end_wake,
             release_processes,
+            keeps_timed_out_commands,
             todo_plan,
             extra,
             config.include_commit_signature,
@@ -3765,6 +3773,11 @@ class HarnessProcess:
                     release_processes_on_completion=run_confirmation.finished
                     if release_processes
                     else None,
+                    keep_timed_out_commands=keeps_commands(
+                        config,
+                        command_environment=command_environment_mode,
+                        sandboxed=sandbox is not None,
+                    ),
                     process_authority=(
                         "host_shell" if workspace.path_space == "host" else "sandbox"
                     ),

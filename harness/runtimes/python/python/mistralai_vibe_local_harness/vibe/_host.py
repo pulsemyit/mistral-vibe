@@ -4679,7 +4679,8 @@ class UnifiedHarnessSessionBackendHost:  # noqa: PLR0904 - implements the app-se
                 runtime.configure_action_executor(action_adapter.execute)
                 runtime.configure_llm_call_observer(action_adapter.record_llm_iteration)
                 action_adapter.configure_background_processes(
-                    lambda: runtime.runs_background_processes
+                    lambda: runtime.runs_background_processes,
+                    keeper=runtime.keep_running_command,
                 )
                 action_adapter.configure_program_time_budget(
                     lambda: runtime.program_time_budget_ms
@@ -5229,7 +5230,8 @@ class UnifiedHarnessSessionBackendHost:  # noqa: PLR0904 - implements the app-se
             runtime.configure_action_executor(action_adapter.execute)
             runtime.configure_llm_call_observer(action_adapter.record_llm_iteration)
             action_adapter.configure_background_processes(
-                lambda: runtime.runs_background_processes
+                lambda: runtime.runs_background_processes,
+                keeper=runtime.keep_running_command,
             )
             action_adapter.configure_program_time_budget(
                 lambda: runtime.program_time_budget_ms

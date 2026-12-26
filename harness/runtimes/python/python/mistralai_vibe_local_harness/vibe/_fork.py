@@ -9,6 +9,7 @@ from typing import cast
 from pydantic import JsonValue
 
 from mistralai_vibe_local_harness.vibe._errors import HarnessForkEntryNotFoundError
+from mistralai_vibe_local_harness.vibe._kept_commands import KEPT_COMMAND_ACTION_PREFIX
 from mistralai_vibe_local_harness.vibe._projection import content_is_injected
 from mistralai_vibe_local_harness.vibe._storage import (
     InteropHistoryMessageV1,
@@ -434,10 +435,13 @@ def _holds_start_of(
     # A tool Action's effect entry is ``effect-{action_id}``, suffixed with
     # ``-{n}`` when an earlier run already took that ID: a provider may reuse a
     # call ID, so the entry must also name this process's own start call.
-    own = f"effect-{process.start_action_id}"
+    # A command kept from a bash call was started by that call.
+    kept = process.start_action_id.startswith(KEPT_COMMAND_ACTION_PREFIX)
+    action_id = process.start_action_id.removeprefix(KEPT_COMMAND_ACTION_PREFIX)
+    own = f"effect-{action_id}"
     return any(
         entry.get("type") == "effect"
-        and entry.get("title") == "process.start"
+        and (kept or entry.get("title") == "process.start")
         and entry.get("toolCallId") == process.start_call_id
         and isinstance(entry_id := entry.get("id"), str)
         and (entry_id == own or entry_id.startswith(f"{own}-"))

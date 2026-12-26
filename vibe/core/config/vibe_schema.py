@@ -1718,6 +1718,15 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
             "foreground."
         ),
     )
+    keep_timed_out_commands: Annotated[bool, WithReplaceMerge()] = Field(
+        default=False,
+        description=(
+            "Keep a shell command that outlives its call, at its timeout or"
+            " started with `&`, running as a background process instead of"
+            " stopping it. Local macOS and Linux sessions; needs"
+            " enable_background_processes."
+        ),
+    )
     enable_subagents: Annotated[bool, WithReplaceMerge()] = Field(
         default=True,
         description=(
