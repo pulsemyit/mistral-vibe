@@ -66,6 +66,7 @@ BLOCKING_CAUSES = frozenset({
     "ApiRateLimitError",
     "AgentAuthenticationError",
     *_REFUSED_OUTCOMES,
+    "model_unavailable",
 })
 
 
@@ -97,6 +98,8 @@ class Trial:
     output_tokens: int | None
     reasoning_tokens: int | None
     task_checksum: str | None
+    # What Vibe ran with, defaults included; None without an export.
+    config: dict[str, Any] | None = None
 
     @property
     def new_input_tokens(self) -> int | None:
@@ -114,7 +117,8 @@ class Trial:
         return not self.counts and self.cause in BLOCKING_CAUSES
 
     def to_json(self) -> str:
-        return json.dumps(asdict(self), indent=2, ensure_ascii=False) + "\n"
+        fields = {k: v for k, v in asdict(self).items() if k != "config"}
+        return json.dumps(fields, indent=2, ensure_ascii=False) + "\n"
 
 
 def trial_dirs(job_dir: Path) -> Iterator[Path]:
@@ -143,6 +147,10 @@ def read_trial(trial_dir: Path) -> Trial:
     status, cause = _classify(
         exception.get("exception_type"), export.get("outcome"), error.get("code"), score
     )
+    config = export.get("config")
+    if status is not Status.INFRASTRUCTURE and (config or {}).get("active_model") == "":
+        # Vibe did not find the model, and ran its default one instead.
+        status, cause = Status.INFRASTRUCTURE, "model_unavailable"
     if export.get("usage"):
         cost = read_cost(export_dir, export)
     else:
@@ -167,6 +175,7 @@ def read_trial(trial_dir: Path) -> Trial:
         output_tokens=cost.output_tokens,
         reasoning_tokens=cost.reasoning_tokens,
         task_checksum=result.get("task_checksum"),
+        config=config,
     )
 
 

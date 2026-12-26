@@ -23,6 +23,7 @@ from scripts.terminal_bench.measures import (
     verdict,
 )
 from scripts.terminal_bench.trials import Status, Trial
+from scripts.terminal_bench.vibe_config import differences, without_secrets
 
 _WHOLE_FROM = 100
 
@@ -33,7 +34,11 @@ def describe(trials: Sequence[Trial]) -> str:
         f"Vibe {t.version or '?'}"
         + (f" ({t.commit[:12]})" if t.commit else "")
         + f", {t.model or 'no model'}, thinking {t.thinking or '-'}"
-        + (f", settings {json.dumps(t.settings)}" if t.settings else "")
+        + (
+            f", settings {json.dumps(without_secrets(t.settings))}"
+            if t.settings
+            else ""
+        )
         for t in trials
         # A trial that failed before Vibe ran does not know its version.
         if t.counts
@@ -113,7 +118,7 @@ def compare(a: Sequence[Trial], b: Sequence[Trial]) -> Comparison:
             left_out[task] = "the task itself differs"
         else:
             compared.append(task)
-    lines = [f"A: {describe(a)}", f"B: {describe(b)}", ""]
+    lines = [f"A: {describe(a)}", f"B: {describe(b)}", "", *_settings(a, b), ""]
     scores = {}
     if compared:
         side_a = {task: by_task_a[task] for task in compared}
@@ -126,6 +131,25 @@ def compare(a: Sequence[Trial], b: Sequence[Trial]) -> Comparison:
         lines += ["", "Left out:"]
         lines += [f"- {task}: {reason}" for task, reason in left_out.items()]
     return Comparison(scores, left_out, "\n".join(lines))
+
+
+def _settings(a: Sequence[Trial], b: Sequence[Trial]) -> list[str]:
+    """What differs in the configurations Vibe ran with."""
+    lines, configs = [], []
+    for name, trials in (("A", a), ("B", b)):
+        counted = [t for t in trials if t.counts]
+        known = [t.config for t in counted if t.config]
+        configs.append(known)
+        if len(known) < len(counted) or not counted:
+            lines.append(
+                f"{name}: {len(known)} of {len(counted)} counted trials exported "
+                "their configuration."
+            )
+    if not all(configs):
+        return [*lines, "Settings not compared."]
+    if found := differences(*configs):
+        return [*lines, "Settings that differ, A → B:", *(f"- {d}" for d in found)]
+    return [*lines, "Settings: the same on both sides."]
 
 
 def _render(a: Side, b: Side) -> list[str]:

@@ -22,6 +22,7 @@ from scripts.terminal_bench.account import ACCOUNT_HOME, TOKENS_FILENAME, reset_
 from scripts.terminal_bench.install import install_script
 from scripts.terminal_bench.settings import merge_settings
 from scripts.terminal_bench.trials import EXPORT_DIRNAME
+from scripts.terminal_bench.vibe_config import without_harbor_choices
 
 if TYPE_CHECKING:
     from harbor.environments.base import BaseEnvironment
@@ -79,13 +80,19 @@ class MeasuredVibe(Vibe):
 
     @override
     def _build_config_toml(self) -> str:
-        config = super()._build_config_toml()
-        if not self.options.settings:
-            return config
-        # Vibe then refuses a setting it does not use, instead of running the
-        # series as if the setting were on.
-        settings = {"strict_config": True, **self.options.settings}
-        return toml.dumps(merge_settings(tomllib.loads(config), settings))
+        asked = ["thinking"]
+        if self.options.max_price is not None:
+            # Vibe's catalog has no prices, and the limit needs them.
+            asked += ["input_price", "output_price"]
+        config = without_harbor_choices(
+            tomllib.loads(super()._build_config_toml()), asked
+        )
+        if self.options.settings:
+            # Vibe then refuses a setting it does not use, instead of running the
+            # series as if the setting were on.
+            settings = {"strict_config": True, **self.options.settings}
+            config = merge_settings(config, settings)
+        return toml.dumps(config)
 
     @override
     async def run(
