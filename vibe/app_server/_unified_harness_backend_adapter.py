@@ -277,6 +277,7 @@ from vibe.app_server._enter_worktree import (
     EnterWorktreeArgs,
     EnterWorktreeError,
 )
+from vibe.app_server._environment_report import session_environment_report
 from vibe.app_server._error_message_cap import bounded_error_message
 from vibe.app_server._event_id_ceilings import EventIdCeilings
 from vibe.app_server._execution import log_failure, raise_if_cancelled, run_to_the_end
@@ -15504,7 +15505,12 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             return
         self._session_started = True
         hooks = self._pinned_host_hooks(self._context.session_hooks.session_start)
-        if not hooks:
+        # A resumed or forked history already holds the report of its start.
+        report = (
+            source in {SessionStartSource.STARTUP, SessionStartSource.CLEAR}
+            and self._context.config_orchestrator.config.environment_report
+        )
+        if not hooks and not report:
             return
         try:
             model: str | None = (
@@ -15552,8 +15558,17 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             if ending:
                 # Bounded by those hooks' own timeouts.
                 await asyncio.wait(ending)
-            result = await host_hooks.run_session_start(
-                hooks, source.value, payload, run=self._run_host_hook
+            facts, result = await asyncio.gather(
+                session_environment_report(
+                    enabled=report,
+                    cwd=Path(self._session.workspace.cwd),
+                    sandbox=self._adapter_config.sandbox,
+                    base_env=self._adapter_config.base_env,
+                    env=self._adapter_config.env,
+                ),
+                host_hooks.run_session_start(
+                    hooks, source.value, payload, run=self._run_host_hook
+                ),
             )
             # The context is the next message's at once: that message may be
             # the session/start's first turn, which runs before the session is
@@ -15563,7 +15578,8 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
                     show(result.failures, result.system_messages),
                     name="vibe-session-start-notices",
                 )
-            return result.additional_context
+            contexts = (facts, result.additional_context)
+            return "\n\n".join(filter(None, contexts)) or None
 
         task = host_hooks.track(run(), name="vibe-session-start-hooks")
         if task is not None:

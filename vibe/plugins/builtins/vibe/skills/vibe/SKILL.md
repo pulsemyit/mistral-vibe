@@ -259,6 +259,7 @@ include_commit_signature = true   # Add "Co-Authored-By" to commits
 
 # System prompt composition
 include_project_context = true    # Include project context (git info, cwd) in system prompt
+environment_report = false        # Give a new session's first message a short report of the machine (system, resources, tool versions, first folder entries), read once where the commands run; not on Windows outside a sandbox
 
 # Voice features
 voice_mode_enabled = false

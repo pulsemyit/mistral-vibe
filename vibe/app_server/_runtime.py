@@ -3854,7 +3854,11 @@ class HarnessProcess:
                 hook_result, plugin_hooks, session_client_hooks
             )
             session_hooks = _session_hooks(hook_result, plugin_hooks=plugin_hooks)
-            hooks = _with_session_start_context(hooks, session_hooks)
+            hooks = _with_session_start_context(
+                hooks,
+                session_hooks,
+                environment_report=config_orchestrator.config.environment_report,
+            )
             hook_type_counts = _hook_type_counts(
                 hook_result, plugin_hooks, session_client_hooks
             )
@@ -4717,13 +4721,16 @@ def _foreign_hook_definitions(
     return [replace(hook, order=index) for index, hook in enumerate(ordered)]
 
 
-def _with_session_start_context(hooks: Any, session_hooks: SessionHooks) -> Any:
+def _with_session_start_context(
+    hooks: Any, session_hooks: SessionHooks, *, environment_report: bool
+) -> Any:
     """Bind the builtin hook that hands session_start context to the next message.
 
-    Only when the session has session_start hooks. Bound after the user's own
-    pre_agent hooks, so the context lands after whatever they did to the message.
+    Only when the session has session_start hooks or an environment report, which
+    travels the same way. Bound after the user's own pre_agent hooks, so the
+    context lands after whatever they did to the message.
     """
-    if not session_hooks.session_start:
+    if not session_hooks.session_start and not environment_report:
         return hooks
     order = max((binding.order for binding in hooks.bindings), default=-1) + 1
     return replace(

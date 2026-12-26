@@ -22211,13 +22211,21 @@ async def test_an_unannounced_session_leaves_no_session_start_notice_waiting(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("environment_report", "session_start_hook"),
+    [(False, True), (True, True), (True, False)],
+)
 async def test_a_session_start_first_turn_carries_the_session_start_context(
-    respx_mock: respx.MockRouter, process_services: ProcessServices
+    respx_mock: respx.MockRouter,
+    process_services: ProcessServices,
+    environment_report: bool,
+    session_start_hook: bool,
 ) -> None:
     """*Prepare*: An app server whose sessions run a session_start hook that
-        returns context.
+        returns context, or
+        report their environment, or both.
     *Do*: Start a session with a first turn, in the one ``session/start``.
-    *Assert*: The model request of that first turn carries the context.
+    *Assert*: The model request of that first turn carries what is on.
     """
     vibe_runtime = pytest.importorskip("mistralai_vibe_local_harness.vibe")
     from mistralai_vibe_local_harness.vibe import CompiledHooks, HookHandlers
@@ -22269,7 +22277,8 @@ async def test_a_session_start_first_turn_carries_the_session_start_context(
         )
     )
     build = _test_session_runtime_builder(
-        hooks=CompiledHooks(bindings=(session_start_context_binding(0),))
+        build_test_vibe_config(environment_report=environment_report),
+        hooks=CompiledHooks(bindings=(session_start_context_binding(0),)),
     )
 
     async def build_context(*args: Any, **kwargs: Any) -> Any:
@@ -22277,6 +22286,8 @@ async def test_a_session_start_first_turn_carries_the_session_start_context(
             await build(*args, **kwargs),
             session_hooks=SessionHooks(
                 session_start=(HostHook(name="load", command="true"),)
+                if session_start_hook
+                else ()
             ),
             session_start_contexts=contexts,
         )
@@ -22327,7 +22338,46 @@ async def test_a_session_start_first_turn_carries_the_session_start_context(
     # Assert
     request_body = completions.calls[0].request.content.decode()
     assert "Fix it" in request_body
-    assert "branch: main" in request_body
+    assert ("branch: main" in request_body) is session_start_hook
+    assert ("<environment_report>" in request_body) is environment_report
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX report")
+@pytest.mark.parametrize(
+    ("source", "reported"),
+    [("startup", True), ("clear", True), ("resume", False), ("fork", False)],
+)
+async def test_only_a_new_history_gets_an_environment_report(
+    tmp_path: Path, source: str, reported: bool
+) -> None:
+    """*Prepare*: A session with ``environment_report`` on.
+    *Do*: Open it from each session_start source.
+    *Assert*: Only one that starts with an empty history owes a report.
+    """
+    from vibe.app_server._host_hooks import SessionStartSource
+
+    # Prepare
+    host = cast(
+        Any,
+        _harness_backend_host(
+            build_test_vibe_config(
+                environment_report=True,
+                session_logging=SessionLoggingConfig(
+                    enabled=True, save_dir=str(tmp_path / "sessions")
+                ),
+            )
+        ),
+    )
+    backend = cast(Any, (await host.start(SessionStartParams())).backend)
+
+    # Do
+    backend.start_session_hooks(SessionStartSource(source))
+    context = await backend._context.session_start_contexts.take(backend.session_id)
+    await host.shutdown()
+
+    # Assert
+    assert ("<environment_report>" in (context or "")) is reported
 
 
 @pytest.mark.asyncio
