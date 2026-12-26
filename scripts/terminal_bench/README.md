@@ -63,6 +63,28 @@ signed in with `VIBE_TOKEN_STORE=file`.
 | `failed` | The agent finished with a wrong result, ran out of time or of another limit, or refused. |
 | `infrastructure` | The model API, the container, Harbor or the verifier failed. Not a measure of Vibe: left out of every score. |
 
+`report` and `compare` give, per task and on average, success, duration, model
+calls (steps), input tokens apart for new ones and ones read from the provider's
+cache, and output tokens with the part spent on reasoning. They count subagents
+and result reviews, and spread what failed trials took over the solved tasks.
+`compare` only uses the tasks both sides measured. Its verdict is:
+
+| Verdict | Meaning |
+| --- | --- |
+| `gain` | Success is not lower, and something is better. |
+| `trade-off` | Something is better and something else is worse. It says so when success pays for it. |
+| `loss` | Something is worse, and nothing is better. |
+
+Success counts from the first difference. Durations and tokens count from 5% on
+the median of the per-task differences, so that one long task does not decide;
+a total that says otherwise is pointed out. It also says when there are too few trials to conclude: under 30 per side, or when a
+difference this uneven across tasks is likely by chance.
+
+`unknown` means that a figure is not known in full. That is often so for
+reasoning: Vibe only records it per call, in a journal whose older part it folds
+away in long sessions, and keeps no journal of its reviewers. A provider that
+does not report reasoning also shows as `unknown`.
+
 How Vibe ended comes from the `export.json` it writes (`vibe -p --output-dir`,
 see `docs/programmatic-mode.md`), so the version under test must have that
 option. Harbor's exception type is used when there is no export.
