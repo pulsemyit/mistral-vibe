@@ -166,6 +166,7 @@ SETTING_GROUPS: tuple[tuple[str, str, frozenset[str]], ...] = (
             "compaction_max_output_tokens",
             "compaction_reasoning_limit_tokens",
             "output_limit_retries",
+            "repeated_tool_failure_note",
             "system_prompt_id",
             "title_prompt_id",
             "strict_config",

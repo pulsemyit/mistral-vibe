@@ -2061,6 +2061,45 @@ async def test_unified_compaction_and_output_limits_default_on(
     assert derivation.core_config.settings.turn.output_limit_recovery == (
         RustRetryOutputLimitRecovery(max_retries=6)
     )
+    # Off by default, and then absent from what Core receives, as before the setting.
+    turn = derivation.core_config.settings.turn
+    assert not turn.note_repeated_tool_failures
+    assert "note_repeated_tool_failures" not in turn.model_dump()
+
+
+@pytest.mark.asyncio
+async def test_unified_session_turns_the_repeated_failure_note_on_from_the_config(
+    tmp_path: Path,
+    config_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    process_services: ProcessServices,
+) -> None:
+    """*Prepare*: A config file that sets ``repeated_tool_failure_note``.
+    *Do*: Derive a unified session's Core configuration.
+    *Assert*: Core is asked to note repeated failures.
+    """
+    pytest.importorskip("mistralai_vibe_local_harness.vibe")
+    from vibe.app_server._unified_harness_backend_adapter import UnifiedSessionSettings
+
+    config_file = config_dir / "config.toml"
+    config = tomllib.loads(config_file.read_text(encoding="utf-8"))
+    config["repeated_tool_failure_note"] = True
+    config_file.write_text(tomli_w.dumps(config), encoding="utf-8")
+
+    monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
+    process = runtime_module.HarnessProcess(services=process_services)
+    process.credentials.bind(
+        lambda _env: ApiKeyPlatformCredentialProvider.from_api_key("test-key")
+    )
+    try:
+        context = await process.build_unified_session_context(
+            SessionOptions(cwd=str(tmp_path)), entrypoint="desktop"
+        )
+        derivation = context.derive(UnifiedSessionSettings())
+    finally:
+        await process.close()
+
+    assert derivation.core_config.settings.turn.note_repeated_tool_failures
 
 
 @pytest.mark.asyncio

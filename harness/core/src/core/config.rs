@@ -110,6 +110,10 @@ pub(crate) struct TurnSettings {
     /// `None` sets no limit. Omitted when unset, so settings without it serialize unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_identical_tool_failures: Option<u32>,
+    /// Whether a result says so when the call before it failed the same call the same way.
+    /// Omitted when off, so settings without it serialize unchanged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub note_repeated_tool_failures: bool,
     #[serde(default, skip_serializing_if = "OutputLimitRecovery::is_disabled")]
     pub output_limit_recovery: OutputLimitRecovery,
 }

@@ -250,6 +250,7 @@ api_stream_idle_timeout = 300.0   # Silence after the model starts answering tha
 compaction_reasoning_limit_tokens = 32000  # Reasoning after which a compaction summary is stopped and asked for once more, briefly, without tools and with reasoning off or lowest; 0 disables
 keep_timed_out_commands = false   # A shell command still running at its timeout, or left running with `&`, goes on as a background process instead of being stopped: at most 8 at once, all stopped when the session ends; local macOS and Linux sessions, needs enable_background_processes
 output_limit_retries = 6          # Answers cut off at the output limit that a turn retries with feedback; 0 ends the turn on the first
+repeated_tool_failure_note = false # true adds a note to a tool result when the same call, with the same arguments, failed twice in a row the same way; nothing is blocked
 agent_max_output_tokens = 0       # Output cap sent as max_tokens on every agent and subagent request, on any provider, held to the model's max output and to the window's room above the compaction threshold; 0 sends one only where the provider requires one (the model's max_output_tokens)
 compaction_max_output_tokens = 0  # Output cap sent as max_tokens on every compaction request, on any provider, held the same way; 0 sends one only where the provider requires one
 # max_goal_token_budget = 2000000 # Optional, > 0: highest token budget a /goal may set, and the budget of a goal set without one; unset allows any budget and a goal without one

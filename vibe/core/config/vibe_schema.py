@@ -1896,6 +1896,14 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
             "the turn on the first cut-off answer. Unified harness only."
         ),
     )
+    repeated_tool_failure_note: Annotated[bool, WithReplaceMerge()] = Field(
+        default=False,
+        description=(
+            "Tell the model, beside the result, when the same tool call with the same "
+            "arguments has failed twice in a row the same way. The call is not "
+            "blocked. Unified harness only."
+        ),
+    )
     api_connect_timeout: Annotated[float, WithReplaceMerge()] = Field(
         default=10.0,
         deprecated="No longer used; remove this setting from your config.",

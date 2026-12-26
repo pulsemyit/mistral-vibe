@@ -288,6 +288,7 @@ pub(crate) fn config() -> HarnessConfig {
             turn: TurnSettings {
                 max_iterations: Some(8),
                 max_identical_tool_failures: None,
+                note_repeated_tool_failures: false,
                 post_compaction_context_percent: None,
                 output_limit_recovery: Default::default(),
             },
