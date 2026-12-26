@@ -3,13 +3,28 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 import json
-from math import comb
-from statistics import fmean
+from math import inf
+from statistics import fmean, median
 
+from scripts.terminal_bench.measures import (
+    COSTS,
+    DURATION,
+    PASSED,
+    SCORE,
+    Change,
+    Side,
+    change,
+    mean,
+    per_solved,
+    relative,
+    verdict,
+)
 from scripts.terminal_bench.trials import Status, Trial
+
+_WHOLE_FROM = 100
 
 
 def describe(trials: Sequence[Trial]) -> str:
@@ -31,14 +46,34 @@ def summary(trials: Sequence[Trial]) -> str:
     lines = [
         describe(trials),
         "",
-        "| Task | Result | Score | Cause | Duration (s) | Steps | Tokens in / out |",
-        "| --- | --- | --- | --- | --- | --- | --- |",
+        *_header("Task", "Result", "Score", "Cause", *(c.label for c in COSTS)),
     ]
     for t in sorted(trials, key=lambda t: (t.task, t.trial)):
-        cells = (t.task, t.status, t.score, t.cause, t.duration_s, t.steps)
-        tokens = f"{_cell(t.input_tokens)} / {_cell(t.output_tokens)}"
-        lines.append(f"| {' | '.join(map(_cell, cells))} | {tokens} |")
+        costs = [_number(cost.read(t)) for cost in COSTS]
+        score = "-" if t.score is None else f"{t.score:.2f}"
+        lines.append(_row(t.task, t.status, score, t.cause or "-", *costs))
     passed = sum(t.status is Status.PASSED for t in counted)
+    if counted:
+        means = [mean(counted, cost) for cost in COSTS]
+        lines.append(_row("**Mean**", "", "", "", *map(_number, means)))
+        medians = [
+            None if value is None else median(cost.read(t) or 0 for t in counted)
+            for cost, value in zip(COSTS, means, strict=True)
+        ]
+        lines.append(_row("**Median**", "", "", "", *map(_number, medians)))
+        solved = [
+            _number(
+                None
+                if value is None
+                else value * len(counted) / passed
+                if passed
+                else inf
+            )
+            if cost.per_solved
+            else ""
+            for cost, value in zip(COSTS, means, strict=True)
+        ]
+        lines.append(_row("**Per passed trial**", "", "", "", *solved))
     lines += ["", f"Passed: {passed} of {len(counted)} counted trials."]
     outside = Counter(t.cause for t in trials if not t.counts)
     if outside:
@@ -66,7 +101,7 @@ class Comparison:
 
 def compare(a: Sequence[Trial], b: Sequence[Trial]) -> Comparison:
     by_task_a, by_task_b = _counted_by_task(a), _counted_by_task(b)
-    scores, left_out = {}, {}
+    compared, left_out = [], {}
     for task in sorted({t.task for t in (*a, *b)}):
         side_a, side_b = by_task_a.get(task), by_task_b.get(task)
         if not side_a or not side_b:
@@ -77,61 +112,90 @@ def compare(a: Sequence[Trial], b: Sequence[Trial]) -> Comparison:
         elif len({t.task_checksum for t in (*side_a, *side_b)}) > 1:
             left_out[task] = "the task itself differs"
         else:
-            scores[task] = (_mean_score(side_a), _mean_score(side_b))
-    return Comparison(scores, left_out, _render(a, b, scores, left_out))
-
-
-def sign_test(wins: int, losses: int) -> float:
-    """Two-sided exact probability of a split at least this uneven by chance."""
-    n = wins + losses
-    tail = sum(comb(n, k) for k in range(min(wins, losses) + 1)) / 2**n
-    return min(1.0, 2 * tail)
-
-
-def _render(
-    a: Sequence[Trial],
-    b: Sequence[Trial],
-    scores: dict[str, tuple[float, float]],
-    left_out: dict[str, str],
-) -> str:
+            compared.append(task)
     lines = [f"A: {describe(a)}", f"B: {describe(b)}", ""]
-    if not scores:
-        lines.append("Nothing to compare: no task was measured on both sides.")
+    scores = {}
+    if compared:
+        side_a = {task: by_task_a[task] for task in compared}
+        side_b = {task: by_task_b[task] for task in compared}
+        scores = change(side_a, side_b, SCORE).tasks
+        lines += _render(side_a, side_b)
     else:
-        lines += ["| Task | A | B | B - A |", "| --- | --- | --- | --- |"]
-        lines += [
-            f"| {task} | {x:.2f} | {y:.2f} | {y - x:+.2f} |"
-            for task, (x, y) in scores.items()
-        ]
-        mean_a = fmean(x for x, _ in scores.values())
-        mean_b = fmean(y for _, y in scores.values())
-        wins = sum(y > x for x, y in scores.values())
-        losses = sum(y < x for x, y in scores.values())
-        lines += [
-            "",
-            f"Mean score over {len(scores)} tasks: A {mean_a:.3f}, B {mean_b:.3f}, "
-            f"difference {mean_b - mean_a:+.3f}.",
-            f"B better on {wins}, worse on {losses}, equal on "
-            f"{len(scores) - wins - losses} (sign test p = "
-            f"{sign_test(wins, losses):.2f}).",
-        ]
-        in_a = [t for t in a if t.counts and t.task in scores]
-        in_b = [t for t in b if t.counts and t.task in scores]
-        measures: list[tuple[str, Callable[[Trial], float | None]]] = [
-            ("Duration (s)", lambda t: t.duration_s),
-            ("Steps", lambda t: t.steps),
-            ("Input tokens", lambda t: t.input_tokens),
-            ("Output tokens", lambda t: t.output_tokens),
-        ]
-        for label, measure in measures:
-            lines.append(
-                f"{label}, mean per trial: A {_mean(in_a, measure)}, "
-                f"B {_mean(in_b, measure)}."
-            )
+        lines.append("Nothing to compare: no task was measured on both sides.")
     if left_out:
         lines += ["", "Left out:"]
         lines += [f"- {task}: {reason}" for task, reason in left_out.items()]
-    return "\n".join(lines)
+    return Comparison(scores, left_out, "\n".join(lines))
+
+
+def _render(a: Side, b: Side) -> list[str]:
+    passed, score = change(a, b, PASSED), change(a, b, SCORE)
+    costs = [change(a, b, cost) for cost in COSTS]
+    lines = ["Each cell: A → B.", ""]
+    lines += _header("Task", "Score", *(c.measure.label for c in costs))
+    for task, (x, y) in score.tasks.items():
+        cells = [
+            f"{_number(mean(a[task], c.measure))} → {_number(mean(b[task], c.measure))}"
+            for c in costs
+        ]
+        lines.append(_row(task, f"{x:.2f} → {y:.2f}", *cells))
+
+    lines += ["", f"Mean over the {len(a)} tasks measured on both sides:", ""]
+    lines += _header(
+        "", "A", "B", "B vs A", "Median task", "B better / worse on", "Sign test p"
+    )
+    for c in (passed, score):
+        lines.append(
+            _row(
+                c.measure.label,
+                f"{c.a:.1%}",
+                f"{c.b:.1%}",
+                f"{(c.b - c.a) * 100:+.1f} points",
+                "",
+                f"{c.better} / {c.worse}",
+                f"{c.chance:.2f}",
+            )
+        )
+    lines += [_cost_row(c, len(a)) for c in costs]
+    for c in costs:
+        if c.measure.per_solved:
+            label = f"{c.measure.label} per solved task{_coverage(c, len(a))}"
+            lines.append(_row(label, *_versus(*per_solved(c, passed)), "", "", ""))
+    duration = next(c for c in costs if c.measure is DURATION)
+    if duration.tasks:
+        a_side, b_side = zip(*duration.tasks.values(), strict=True)
+        label = f"Median duration (s){_coverage(duration, len(a))}"
+        lines.append(_row(label, *_versus(median(a_side), median(b_side)), "", "", ""))
+
+    trials = min(sum(map(len, side.values())) for side in (a, b))
+    return [*lines, "", verdict([passed, score, *costs], trials)]
+
+
+def _cost_row(c: Change, tasks: int) -> str:
+    label = f"{c.measure.label}{_coverage(c, tasks)}"
+    if not c.tasks:
+        return _row(label, *_versus(None, None), "", "", "")
+    return _row(
+        label,
+        *_versus(c.a, c.b),
+        _percent(c.typical),
+        f"{c.better} / {c.worse}",
+        f"{c.chance:.2f}",
+    )
+
+
+def _coverage(c: Change, tasks: int) -> str:
+    """Says when a figure leaves out the tasks where a side does not know it."""
+    known = len(c.tasks)
+    return f" ({known} of {tasks} tasks)" if 0 < known < tasks else ""
+
+
+def _versus(a: float | None, b: float | None) -> tuple[str, str, str]:
+    return _number(a), _number(b), _percent(relative(a, b))
+
+
+def _percent(ratio: float | None) -> str:
+    return "-" if ratio is None or ratio == inf else f"{ratio:+.0%}"
 
 
 def _counted_by_task(trials: Sequence[Trial]) -> dict[str, list[Trial]]:
@@ -142,14 +206,19 @@ def _counted_by_task(trials: Sequence[Trial]) -> dict[str, list[Trial]]:
     return tasks
 
 
-def _mean_score(trials: Sequence[Trial]) -> float:
-    return fmean(t.score for t in trials if t.score is not None)
+def _header(*names: str) -> list[str]:
+    return [_row(*names), _row(*("---" for _ in names))]
 
 
-def _mean(trials: Sequence[Trial], measure: Callable[[Trial], float | None]) -> str:
-    values = [value for t in trials if (value := measure(t)) is not None]
-    return f"{fmean(values):.0f}" if values else "-"
+def _row(*cells: str) -> str:
+    return f"| {' | '.join(cells)} |"
 
 
-def _cell(value: object) -> str:
-    return "-" if value is None else str(value)
+def _number(value: float | None) -> str:
+    if value is None:
+        return "unknown"
+    if value == inf:
+        return "none solved"
+    # One decimal only where it says something: small means, such as steps.
+    decimals = 1 if value < _WHOLE_FROM and value != int(value) else 0
+    return f"{value:,.{decimals}f}"

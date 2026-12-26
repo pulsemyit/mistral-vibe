@@ -16,6 +16,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from scripts.terminal_bench.tokens import RunCost, read_cost
+
 EXPORT_DIRNAME = "vibe-export"
 
 # Harbor exception types that end a trial on the agent's own account. Any other
@@ -93,7 +95,15 @@ class Trial:
     input_tokens: int | None
     cached_input_tokens: int | None
     output_tokens: int | None
+    reasoning_tokens: int | None
     task_checksum: str | None
+
+    @property
+    def new_input_tokens(self) -> int | None:
+        """Input tokens the provider did not read from its cache."""
+        if self.input_tokens is None or self.cached_input_tokens is None:
+            return None
+        return self.input_tokens - self.cached_input_tokens
 
     @property
     def counts(self) -> bool:
@@ -123,7 +133,8 @@ def read_trial(trial_dir: Path) -> Trial:
     result = _read_object(trial_dir / "result.json")
     if result is None:
         return _unreadable(trial_dir)
-    export = _read_object(trial_dir / "agent" / EXPORT_DIRNAME / "export.json") or {}
+    export_dir = trial_dir / "agent" / EXPORT_DIRNAME
+    export = _read_object(export_dir / "export.json") or {}
     agent = (result.get("config") or {}).get("agent") or {}
     options = agent.get("kwargs") or {}
     exception = result.get("exception_info") or {}
@@ -132,7 +143,10 @@ def read_trial(trial_dir: Path) -> Trial:
     status, cause = _classify(
         exception.get("exception_type"), export.get("outcome"), error.get("code"), score
     )
-    usage = _usage(export, result.get("agent_result") or {})
+    if export.get("usage"):
+        cost = read_cost(export_dir, export)
+    else:
+        cost = _harbor_cost(result.get("agent_result") or {})
     return Trial(
         task=result["task_name"].rsplit("/", 1)[-1],
         trial=result["trial_name"],
@@ -147,10 +161,11 @@ def read_trial(trial_dir: Path) -> Trial:
         thinking=options.get("thinking") or options.get("reasoning_effort"),
         settings=options.get("settings") or {},
         duration_s=_duration(result.get("agent_execution") or {}),
-        steps=export.get("steps"),
-        input_tokens=usage[0],
-        cached_input_tokens=usage[1],
-        output_tokens=usage[2],
+        steps=cost.steps,
+        input_tokens=cost.input_tokens,
+        cached_input_tokens=cost.cached_input_tokens,
+        output_tokens=cost.output_tokens,
+        reasoning_tokens=cost.reasoning_tokens,
         task_checksum=result.get("task_checksum"),
     )
 
@@ -184,22 +199,11 @@ def _score(result: dict[str, Any]) -> float | None:
     return float(value) if isinstance(value, int | float) else None
 
 
-def _usage(
-    export: dict[str, Any], agent_result: dict[str, Any]
-) -> tuple[int | None, int | None, int | None]:
-    """Input, cached input and output tokens, subagents included."""
-    if root := export.get("usage"):
-        # The run's own usage leaves its subagents out.
-        subagents = [s.get("usage") or {} for s in export.get("subagents") or []]
-        totals = [
-            sum(usage.get(field) or 0 for usage in (root, *subagents))
-            for field in ("input_tokens", "cached_input_tokens", "output_tokens")
-        ]
-        return totals[0], totals[1], totals[2]
-    return (
-        agent_result.get("n_input_tokens"),
-        agent_result.get("n_cache_tokens"),
-        agent_result.get("n_output_tokens"),
+def _harbor_cost(agent_result: dict[str, Any]) -> RunCost:
+    return RunCost(
+        input_tokens=agent_result.get("n_input_tokens"),
+        cached_input_tokens=agent_result.get("n_cache_tokens"),
+        output_tokens=agent_result.get("n_output_tokens"),
     )
 
 
@@ -237,5 +241,6 @@ def _unreadable(trial_dir: Path) -> Trial:
         input_tokens=None,
         cached_input_tokens=None,
         output_tokens=None,
+        reasoning_tokens=None,
         task_checksum=None,
     )

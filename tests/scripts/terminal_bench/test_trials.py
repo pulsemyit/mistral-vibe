@@ -58,7 +58,8 @@ def test_reads_every_measure_from_the_export(tmp_path: Path) -> None:
             "outcome": "finished",
             "steps": 12,
             "usage": usage,
-            "subagents": [{"usage": usage}, {"usage": None}],
+            "subagents": [{"usage": usage, "steps": 3}],
+            "result_review": {"usage": usage, "steps": 2},
         },
     )
 
@@ -68,10 +69,10 @@ def test_reads_every_measure_from_the_export(tmp_path: Path) -> None:
     assert (trial.status, trial.score, trial.cause) == (Status.PASSED, 1.0, None)
     assert (trial.version, trial.commit) == ("3.2.9", "c0ffee")
     assert (trial.model, trial.thinking) == ("mistral/some-model", "max")
-    assert (trial.duration_s, trial.steps) == (90.5, 12)
-    assert trial.input_tokens == 200
-    assert trial.cached_input_tokens == 80
-    assert trial.output_tokens == 20
+    assert (trial.duration_s, trial.steps) == (90.5, 17)
+    assert trial.input_tokens == 300
+    assert (trial.new_input_tokens, trial.cached_input_tokens) == (180, 120)
+    assert (trial.output_tokens, trial.reasoning_tokens) == (30, None)
     assert json.loads(trial.to_json())["status"] == "passed"
 
 
