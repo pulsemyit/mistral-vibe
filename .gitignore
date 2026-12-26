@@ -171,6 +171,9 @@ venv.bak/
 # mkdocs documentation
 /site
 
+# Harbor job directories (scripts/terminal_bench)
+/jobs/
+
 # mypy
 .mypy_cache/
 .dmypy.json

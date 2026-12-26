@@ -1,0 +1,29 @@
+{
+  "dataset": "Terminal-Bench 4.1 (v4.1.0, 4070d6cef56a7d20cb5dc98d5e10ada88a6b9440)",
+  "eligible": "4096 MB of memory, no GPU: 35 of 66 tasks",
+  "seed": 4,
+  "pilot": [
+    "atrx-vep-crispr",
+    "freight-dispatch-shift",
+    "glycan-ms2-elucidation",
+    "risk-scorer-replay",
+    "session-window-debug"
+  ],
+  "quick": [
+    "bun-sourcemap-leak",
+    "cargo-flight-dispatch",
+    "coq-block-bound",
+    "embedding-drift-monitor",
+    "freecad-impeller",
+    "heat-pump-warranty",
+    "kv-live-surgery",
+    "mp-checkpoint-consolidation",
+    "music-harmony",
+    "mvcc-lsm-compaction",
+    "nextjs-performance",
+    "production-planning",
+    "rs-archive-clone",
+    "shadow-relay",
+    "sound-change-cascade"
+  ]
+}
