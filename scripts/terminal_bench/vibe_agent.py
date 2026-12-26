@@ -20,6 +20,7 @@ import toml
 
 from scripts.terminal_bench.account import ACCOUNT_HOME, TOKENS_FILENAME, reset_script
 from scripts.terminal_bench.install import install_script
+from scripts.terminal_bench.logs import copyable_script
 from scripts.terminal_bench.settings import merge_settings
 from scripts.terminal_bench.trials import EXPORT_DIRNAME
 from scripts.terminal_bench.vibe_config import without_harbor_choices
@@ -98,9 +99,28 @@ class MeasuredVibe(Vibe):
     async def run(
         self, instruction: str, environment: BaseEnvironment, context: AgentContext
     ) -> None:
-        if not self.options.account:
-            await super().run(instruction, environment, context)
+        try:
+            if self.options.account:
+                await self._run_with_account(instruction, environment)
+            else:
+                await super().run(instruction, environment, context)
+        finally:
+            await self._make_logs_copyable(environment)
+
+    async def _make_logs_copyable(self, environment: BaseEnvironment) -> None:
+        """Best effort: the trial's result does not depend on it."""
+        script = copyable_script(EnvironmentPaths.agent_dir)
+        try:
+            done = await environment.exec(script, user="root", timeout_sec=60)
+        except Exception as error:
+            self.logger.warning("Some logs may be missing: %s", error)
             return
+        if done.return_code != 0:
+            self.logger.warning("Some logs may be missing: %s", done.stderr)
+
+    async def _run_with_account(
+        self, instruction: str, environment: BaseEnvironment
+    ) -> None:
         await self._reset_account_home(environment)
         # No API key: Vibe prefers one to the sign-in.
         env = {"VIBE_HOME": str(ACCOUNT_HOME), "VIBE_TOKEN_STORE": "file"}
