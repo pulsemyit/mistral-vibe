@@ -851,6 +851,7 @@ from vibe.app_server._unified_subscriptions import (
 )
 from vibe.app_server._utility_call_context import UtilityCallContext
 from vibe.app_server._utils import iso_from_time_ms, now_ms, optional_time_ms
+from vibe.app_server._verification_reminder import register_session
 from vibe.app_server._vibe_annotations import USER_DISPLAY_CONTENT
 from vibe.app_server._vision import SessionImageDescriber
 from vibe.app_server._voice_controller import VoiceController
@@ -15148,6 +15149,8 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             self._session_dir() / GOAL_NOTICES_FILENAME,
             persistent=self._persists_to_disk,
         )
+        if self.runtime_host.runtime_type != "target":
+            register_session(session.session_id, self._remind_verification)
         # Goal notes sent into a running turn go one at a time, in the order
         # they were made, so an older note never lands after a newer one.
         self._goal_steers = asyncio.Lock()
@@ -15193,6 +15196,29 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             self._pending_startup_notices.append((message, "warning"))
             return
         self._session.publish_notice(message)
+
+    async def _remind_verification(self, turn_id: str, note: str) -> bool:
+        """Extend the running turn ``turn_id`` with ``note``, a hidden reminder.
+
+        A goal's turns take none: the goal checks its own work.
+        """
+        if (
+            self._closed
+            or not self._context.config_orchestrator.config.enable_verification_reminder
+            or self._session.active_turn_id != turn_id
+            or self._goal.bound(turn_id)
+        ):
+            return False
+        try:
+            await harness_call(
+                self._commands.steer_context(
+                    self.session_id, turn_id, note, extend_turn=True
+                )
+            )
+        except SessionBackendError as exc:
+            logger.warning("Failed to send the verification reminder", exc_info=exc)
+            return False
+        return True
 
     async def tell_model(self, note: str) -> None:
         """A hidden note the model reads at its next turn; only sent while idle."""

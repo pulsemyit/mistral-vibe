@@ -71,6 +71,7 @@ from mistralai_vibe_local_harness.session_api.app_server.session.procedures impo
     InstructionsUpsertParams as ApiInstructionsUpsertParams,
     InstructionsUpsertResponse as ApiInstructionsUpsertResponse,
     MessageSendParams as ApiMessageSendParams,
+    MessageSendResponse as ApiMessageSendResponse,
     SessionCompactParams as ApiCompactParams,
     SessionCompactResponse as ApiCompactResponse,
     SessionReadParams as ApiReadParams,
@@ -588,11 +589,27 @@ class SessionApiCommands(SessionCommands):  # noqa: PLR0904 - implements Session
             )
         return _ACCEPTED
 
-    async def steer_context(self, session_id: str, turn_id: str, text: str) -> None:
+    async def steer_context(
+        self, session_id: str, turn_id: str, text: str, *, extend_turn: bool = False
+    ) -> None:
         if await self.is_unstarted_on_target():
             raise HarnessStaleTurnError(None)
         await self.ensure_open()
         async with self.refusals(self._active_turn_id):
+            if extend_turn:
+                # Context sent alone with ``message/send`` steers the running Turn
+                # and extends it, which a ``turn/steer`` of context never does.
+                await self.transport.request(
+                    "app_server/session/message/send",
+                    ApiMessageSendParams(
+                        session_id=session_id,
+                        context_messages=[
+                            ContextMessage(content=[TextContentBlock(text=text)])
+                        ],
+                    ),
+                    ApiMessageSendResponse,
+                )
+                return
             await self.transport.request(
                 "app_server/session/turn/steer",
                 ApiTurnSteerParams(

@@ -22,6 +22,7 @@ from mistralai_vibe_local_harness.protocol import (
     RustCompletionHookOutput,
     RustCompletionHookReject,
     RustCompletionHookRetry,
+    RustCompletionResult,
     RustCompletionSucceededEvent,
     RustContentBlock,
     RustEvent,
@@ -69,6 +70,7 @@ from mistralai_vibe_local_harness.protocol import (
     RustRuntimeBuiltinToolCall,
     RustRuntimeBuiltinToolCallAction,
     RustTextContentBlock,
+    RustTokenUsage,
     RustToolFailedEvent,
     RustToolFailureResult,
     RustToolSucceededEvent,
@@ -354,6 +356,12 @@ class HookContext:
     # The Turn the action belongs to: turn hooks' payloads name it, and every hook's
     # notices are recorded in it.
     turn_id: str | None = None
+    # Set for post_agent_turn: the model calls the Turn has left after the
+    # candidate under review, None without an iteration limit.
+    model_calls_left: int | None = None
+    # Set for post_agent_turn: keeps the candidate's text as the Turn's answer if
+    # the Turn goes on and its model call then fails or is its last one.
+    keep_answer: Callable[[], None] | None = None
 
 
 # On a ``pre_tool_call`` ``continue``, ``effective_arguments`` is the full replacement the
@@ -594,6 +602,20 @@ def foreign_binding_ids(handlers: HookHandlers) -> frozenset[str]:
         | frozenset(handlers.post_agent_turn)
         | frozenset(handlers.pre_llm_call)
         | frozenset(handlers.post_llm_call)
+    )
+
+
+def _replayed_answer(
+    action: RustLLMCallAction, text: list[RustTextContentBlock]
+) -> RustCompletionSucceededEvent:
+    """A completion that says the kept answer again, without calling the model."""
+    return RustCompletionSucceededEvent(
+        action_id=action.action_id,
+        result=RustCompletionResult(
+            parts=list(text),
+            finish_reason="stop",
+            usage=RustTokenUsage(input_tokens=0, output_tokens=0, total_tokens=0),
+        ),
     )
 
 
@@ -854,6 +876,8 @@ class _LocalActionState:
         self._post_agent_retries: dict[str, int] = {}
         # The latest agent model call of each turn: (iteration, max_iterations).
         self._llm_iterations: dict[str, tuple[int, int | None]] = {}
+        # The answer a post_agent hook asked to keep while its Turn goes on.
+        self._kept_answers: dict[str, list[RustTextContentBlock]] = {}
         # Approval notes recorded when a tool is auto-approved or human-approved,
         # keyed by the tool action_id; consumed when that builtin tool runs (rides
         # its result _meta to the UI).
@@ -1268,6 +1292,17 @@ class _LocalActionState:
                     )
                 except Exception:
                     logger.debug("Model execution capture failed", exc_info=True)
+            kept = (
+                self._kept_answers.get(action.turn_id or "")
+                if action.purpose == "agent"
+                else None
+            )
+            if (
+                kept
+                and action.max_iterations is not None
+                and action.iteration + 1 >= action.max_iterations
+            ):
+                return _replayed_answer(action, kept)
             shown = show_context(self._messages)
             coro = execute_completion(
                 action,
@@ -1277,7 +1312,17 @@ class _LocalActionState:
                 retry_sink=self._retry_sink,
                 delta_sink=self._delta_sink,
             )
-            return await self._track_llm(action, config, shown, coro)
+            tracked = self._track_llm(action, config, shown, coro)
+            if not kept:
+                return await tracked
+            try:
+                event = await tracked
+            except Exception:
+                logger.warning("The follow-up model call failed", exc_info=True)
+                return _replayed_answer(action, kept)
+            if isinstance(event, RustCompletionFailedEvent):
+                return _replayed_answer(action, kept)
+            return event
         if (
             isinstance(action, RustProvidedToolCallAction)
             and self._provided_tool_executor is not None
@@ -1661,7 +1706,7 @@ class _LocalActionState:
                 )
             )
         try:
-            context = self._hook_context(agent=agent, turn_id=action.turn_id)
+            context = self._post_agent_context(agent, action)
             # Each hook reviews the model's original completion, and the context reading
             # Core measured with it, not a prior hook's replacement: a candidate carries
             # assistant parts while a replacement is content blocks, so it cannot be fed
@@ -1718,12 +1763,40 @@ class _LocalActionState:
             # A session runs one turn at a time: a new turn means every earlier
             # one ended, however it ended, so their counters go.
             self._llm_iterations.clear()
+            self._kept_answers = {
+                turn_id: text
+                for turn_id, text in self._kept_answers.items()
+                if turn_id == action.turn_id
+            }
             self._post_agent_retries = {
                 turn_id: count
                 for turn_id, count in self._post_agent_retries.items()
                 if turn_id == action.turn_id
             }
         self._llm_iterations[action.turn_id] = (action.iteration, action.max_iterations)
+
+    def _post_agent_context(
+        self, agent: HookAgentIdentity, action: RustPostAgentTurnHookAction
+    ) -> HookContext:
+        turn_id = action.turn_id
+        iteration, max_iterations = self._llm_iterations.get(turn_id, (0, None))
+        text = [
+            part
+            for part in action.input.candidate.message.content
+            if isinstance(part, RustTextContentBlock)
+        ]
+
+        def keep_answer() -> None:
+            if text:
+                self._kept_answers[turn_id] = text
+
+        return replace(
+            self._hook_context(agent=agent, turn_id=turn_id),
+            model_calls_left=(
+                None if max_iterations is None else max_iterations - iteration - 1
+            ),
+            keep_answer=keep_answer,
+        )
 
     def _forget_turn(self, turn_id: str) -> None:
         self._post_agent_retries.pop(turn_id, None)

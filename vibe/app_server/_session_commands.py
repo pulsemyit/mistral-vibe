@@ -88,13 +88,16 @@ class SessionCommands(Protocol):
         """``content_meta`` lands on the first block (each block on a target)."""
         ...
 
-    async def steer_context(self, session_id: str, turn_id: str, text: str) -> None:
+    async def steer_context(
+        self, session_id: str, turn_id: str, text: str, *, extend_turn: bool = False
+    ) -> None:
         """Give the Turn ``turn_id`` a model-only note, never shown in the transcript.
 
         The running Turn's model reads it at its next call; a Turn that ended
         first leaves it for the next Turn's first call. It never starts a Turn.
         Through the Session API the model reads it in a `<Context>` block; on
-        the direct path, as plain text.
+        the direct path, as plain text. With ``extend_turn``, a final answer the
+        Turn gives before reading the note is kept and the Turn goes on.
         """
         ...
 
@@ -154,6 +157,7 @@ class _DirectContextSteer:
     text: str
     idempotency_key: None = None
     as_context: Literal[True] = True
+    extends_turn: bool = False
 
     @property
     def message(self) -> list[_DirectText]:
@@ -213,10 +217,15 @@ class DirectCommands(SessionCommands):
             await self._session.steer_turn(runtime_params, content_meta=content_meta)
         )
 
-    async def steer_context(self, session_id: str, turn_id: str, text: str) -> None:
+    async def steer_context(
+        self, session_id: str, turn_id: str, text: str, *, extend_turn: bool = False
+    ) -> None:
         await self._session.steer_turn(
             _DirectContextSteer(
-                session_id=session_id, expected_turn_id=turn_id, text=text
+                session_id=session_id,
+                expected_turn_id=turn_id,
+                text=text,
+                extends_turn=extend_turn,
             )
         )
 

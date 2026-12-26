@@ -1382,6 +1382,15 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
             ),
         )
     )
+    enable_verification_reminder: Annotated[bool, WithReplaceMerge()] = Field(
+        default=False,
+        description=(
+            "When a final answer follows a change to a file other than"
+            " documentation and no shell command ran since, remind the model once"
+            " to run a check or to say what is unverified. Read when a session"
+            " opens."
+        ),
+    )
     experimental_minimal_harness_prompt: Annotated[bool, WithReplaceMerge()] = Field(
         default=False,
         description=(
