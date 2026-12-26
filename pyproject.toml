@@ -302,6 +302,7 @@ ignore = ["D203", "D205", "D213", "ANN401", "PLR6301"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["ANN", "PLR"]
+"scripts/terminal_bench/quality/*" = ["ANN", "PLR"]
 
 
 [tool.ruff.lint.flake8-tidy-imports]
@@ -331,7 +332,8 @@ ignore_decorators = ["@*"]
 
 [tool.pytest.ini_options]
 # client-e2e is a standalone harness with its own pytest.ini; the main suite must not collect it.
-addopts = "-p pytest_vibe -vvvv -q -n auto --dist=loadgroup --durations=10 --import-mode=importlib --maxschedchunk=1 --ignore=client-e2e"
+# The quality tasks hold small projects with tests of their own.
+addopts = "-p pytest_vibe -vvvv -q -n auto --dist=loadgroup --durations=10 --import-mode=importlib --maxschedchunk=1 --ignore=client-e2e --ignore=scripts/terminal_bench/quality"
 timeout = 10
 markers = [
     "unified_supported: backend contract behavior implemented by the Unified Harness",

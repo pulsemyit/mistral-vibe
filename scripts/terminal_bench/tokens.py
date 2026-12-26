@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from dataclasses import dataclass
-import json
 from pathlib import Path
 from typing import Any
+
+from scripts.terminal_bench.journal import agents, results
 
 # In Vibe's export and in its journal; reasoning is only in the journal.
 _EXPORTED = ("input_tokens", "cached_input_tokens", "output_tokens")
@@ -28,53 +28,45 @@ class RunCost:
 
 def read_cost(export_dir: Path, export: dict[str, Any]) -> RunCost:
     # The export counts the root agent, each subagent and the reviewers apart.
-    agents = [export, *(export.get("subagents") or [])]
+    parts = agents(export)
     if review := export.get("result_review"):
-        agents.append(review)
+        parts.append(review)
     return RunCost(
-        _total([agent.get("steps") for agent in agents]),
-        *(_total([_usage(agent).get(name) for agent in agents]) for name in _EXPORTED),
+        _total([agent.get("steps") for agent in parts]),
+        *(_total([_usage(agent).get(name) for agent in parts]) for name in _EXPORTED),
         # Vibe records 0 when the provider does not report its reasoning.
-        reasoning_tokens=_total([_reasoning(export_dir, agent) for agent in agents])
+        reasoning_tokens=_total([_reasoning(export_dir, agent) for agent in parts])
         or None,
     )
 
 
-def _reasoning(export_dir: Path, agent: dict[str, Any]) -> int | None:
-    """An agent's reasoning tokens, if its journal holds every one of its calls.
+def whole_journal(export_dir: Path, agent: dict[str, Any]) -> list[dict[str, Any]]:
+    """The results of an agent's actions if they are all there, else none.
 
     Vibe folds the older part of a long journal away, and keeps none for its
     reviewers. The journal is whole when it adds up to the exported usage.
     """
-    exported = _usage(agent)
-    if exported.get("output_tokens") == 0:
-        return 0
-    if not (journal_dir := agent.get("journal_dir")):
-        return None
-    calls = list(_journal_usage(export_dir / journal_dir / "journal"))
+    found = results(export_dir, agent)
+    calls, exported = _calls(found), _usage(agent)
     if any(
         sum(c.get(name, 0) for c in calls) != exported.get(name) for name in _EXPORTED
     ):
+        return []
+    return found
+
+
+def _reasoning(export_dir: Path, agent: dict[str, Any]) -> int | None:
+    if _usage(agent).get("output_tokens") == 0:
+        return 0
+    if not (whole := whole_journal(export_dir, agent)):
         return None
-    return sum(call.get(_REASONING, 0) for call in calls)
+    return sum(call.get(_REASONING, 0) for call in _calls(whole))
 
 
-def _journal_usage(journal: Path) -> Iterator[dict[str, int]]:
-    """The usage of each model call in a journal; nothing of one it cannot read."""
-    calls: dict[str, dict[str, int]] = {}
-    try:
-        for segment in sorted(journal.glob("*.jsonl")):
-            for line in segment.read_text(encoding="utf-8").splitlines():
-                record = json.loads(line)
-                if record.get("type") != "action_result":
-                    continue
-                payload = record["payload"]
-                result = (payload["result"] or {}).get("result")
-                if isinstance(result, dict) and result.get("usage"):
-                    calls[payload["action_id"]] = result["usage"]
-    except (OSError, ValueError, LookupError, AttributeError):
-        return
-    yield from calls.values()
+def _calls(found: list[dict[str, Any]]) -> list[dict[str, int]]:
+    """The usage of each model call."""
+    events = [event.get("result") for event in found]
+    return [e["usage"] for e in events if isinstance(e, dict) and e.get("usage")]
 
 
 def _usage(agent: dict[str, Any]) -> dict[str, Any]:

@@ -1,0 +1,9 @@
+{
+  "checkout": 20,
+  "payment": 20,
+  "login": 20,
+  "ledger": 10,
+  "search": 10,
+  "mail": 10,
+  "reviews": 10
+}
