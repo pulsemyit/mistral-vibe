@@ -19,6 +19,7 @@ from pydantic import Field
 import toml
 
 from scripts.terminal_bench.account import ACCOUNT_HOME, TOKENS_FILENAME, reset_script
+from scripts.terminal_bench.install import install_script
 from scripts.terminal_bench.settings import merge_settings
 from scripts.terminal_bench.trials import EXPORT_DIRNAME
 
@@ -60,25 +61,16 @@ class MeasuredVibe(Vibe):
 
     @override
     async def install(self, environment: BaseEnvironment) -> None:
-        if self.options.wheel is None:
-            await super().install(environment)
-            return
-        wheel = Path(self.options.wheel)
-        target = PurePosixPath("/installed-agent") / wheel.name
         await self.ensure_system_dependencies(environment, ("curl", "bash"))
-        await environment.upload_file(wheel, str(target))
-        await self.exec_as_root(environment, f"chmod a+r {shlex.quote(str(target))}")
-        await self.exec_as_agent(
-            environment,
-            command=(
-                "set -euo pipefail; "
-                "command -v uv > /dev/null || "
-                "curl -LsSf https://astral.sh/uv/install.sh | sh; "
-                'export PATH="$HOME/.local/bin:$PATH"; '
-                f"uv tool install --python 3.12 {shlex.quote(str(target))}; "
-                "vibe --version"
-            ),
-        )
+        target = None
+        if self.options.wheel is not None:
+            wheel = Path(self.options.wheel)
+            target = PurePosixPath("/installed-agent") / wheel.name
+            await environment.upload_file(wheel, str(target))
+            await self.exec_as_root(
+                environment, f"chmod a+r {shlex.quote(str(target))}"
+            )
+        await self.exec_as_agent(environment, install_script(self._version, target))
 
     @override
     def build_cli_flags(self) -> str:
