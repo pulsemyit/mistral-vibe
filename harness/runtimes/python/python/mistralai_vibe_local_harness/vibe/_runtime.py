@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+import contextlib
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -144,6 +145,10 @@ from mistralai_vibe_local_harness.vibe._history import (
     entry_index,
     turn_start,
 )
+from mistralai_vibe_local_harness.vibe._kept_commands import (
+    KEPT_COMMAND_ACTION_PREFIX,
+    MAX_KEPT_COMMANDS,
+)
 from mistralai_vibe_local_harness.vibe._observability import (
     add_recovery_failure,
     record_effect_reconciliation,
@@ -168,8 +173,12 @@ from mistralai_vibe_local_harness.vibe._process_actions import (
     validate_process_config,
 )
 from mistralai_vibe_local_harness.vibe._processes._backend import PtyBackend
+from mistralai_vibe_local_harness.vibe._processes._command_terminal import (
+    CommandTerminal,
+)
 from mistralai_vibe_local_harness.vibe._processes._manager import (
     ProcessManagerError,
+    ProcessStartRequest,
     ProcessTerminalSnapshot,
     SessionProcessManager,
 )
@@ -5250,6 +5259,135 @@ class DurableSessionRuntime:  # noqa: PLR0904 - implements the Runtime port surf
                 )
             },
         )
+
+    async def keep_running_command(
+        self,
+        action: RustRuntimeBuiltinToolCallAction,
+        command: str,
+        terminal: CommandTerminal,
+    ) -> str | None:
+        """Make a bash command that outlives its call a background process of
+        this Session, and return its process ID.
+
+        None when the Session cannot keep it: ``MAX_KEPT_COMMANDS`` run already,
+        or it could not be recorded. Cancelled, it stops the command first.
+        """
+        keeping = asyncio.ensure_future(
+            self._keep_running_command(action, command, terminal)
+        )
+        try:
+            return await asyncio.shield(keeping)
+        except asyncio.CancelledError:
+            while not keeping.done():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.wait({keeping})
+            if not keeping.cancelled() and keeping.exception() is None:
+                kept = keeping.result()
+                manager = self._process_manager
+                if kept is not None and manager is not None:
+                    with contextlib.suppress(ProcessManagerError):
+                        await manager.stop(f"cancel:{kept}", kept, kept)
+            raise
+
+    async def _keep_running_command(
+        self,
+        action: RustRuntimeBuiltinToolCallAction,
+        command: str,
+        terminal: CommandTerminal,
+    ) -> str | None:
+        manager = self._process_manager
+        config = self._process_config
+        if manager is None or config is None or not self.runs_background_processes:
+            return None
+        start_action_id = f"{KEPT_COMMAND_ACTION_PREFIX}{action.action_id}"
+        identifier = process_id(self._store.session_id, start_action_id, action.call_id)
+        now = _timestamp()
+        process = ManagedProcessV1(
+            process_id=identifier,
+            start_action_id=start_action_id,
+            start_call_id=action.call_id,
+            manager_instance_id=manager.manager_instance_id,
+            command=command,
+            cwd=str(config.workspace.cwd),
+            command_environment="unix",
+            pty_backend=terminal.pty_backend,
+            start_outcome="accepted",
+            start_failure_stage=None,
+            status="running",
+            exit_code=None,
+            created_at=now,
+            started_at=now,
+            finished_at=None,
+        )
+        try:
+            if not await self._record_kept_command(process):
+                return None
+        except Exception:
+            logger.warning("background_process.operation_failed", exc_info=True)
+            return None
+        try:
+            await manager.adopt(
+                ProcessStartRequest(
+                    process_id=identifier,
+                    command=command,
+                    cwd=config.workspace.cwd,
+                    env={},
+                    shell=None,
+                    created_at=now,
+                ),
+                terminal,
+            )
+        except ProcessManagerError:
+            # One the manager holds, it stops as it shuts down, and reports.
+            if not manager.holds_process(identifier):
+                self.submit_terminal_snapshot(
+                    ProcessTerminalSnapshot(
+                        process_id=identifier,
+                        pty_backend=terminal.pty_backend,
+                        started_at=now,
+                        finished_at=_timestamp(now),
+                        status="failed",
+                        exit_code=None,
+                        output_available=False,
+                    )
+                )
+            return None
+        return identifier
+
+    async def _record_kept_command(self, process: ManagedProcessV1) -> bool:
+        """Journal ``process`` as running, unless too many kept commands run."""
+        identifier = process.process_id
+        async with self._lock:
+            self._guard_open()
+            stored = await asyncio.to_thread(self._store.load)
+            running = sum(
+                item.status == "running"
+                and item.start_action_id.startswith(KEPT_COMMAND_ACTION_PREFIX)
+                for item in stored.runtime_state.processes
+            )
+            if running >= MAX_KEPT_COMMANDS:
+                return False
+            # As a ``process.start`` reserves: room for the process's end.
+            reserved = _PROCESS_LIFETIME_OVERHEAD_BYTES + 2 * len(
+                canonical_json(
+                    cast(JsonValue, process.model_dump(mode="json", by_alias=True))
+                )
+            )
+            await asyncio.to_thread(
+                self._store.reserve_journal_capacity, {identifier: reserved}
+            )
+            self._process_lifetime_reservations[identifier] = reserved
+            try:
+                with self._store.use_journal_reservation(identifier):
+                    await asyncio.to_thread(self._store.record_process_state, process)
+            except Exception:
+                self._process_lifetime_reservations.pop(identifier, None)
+                self._store.release_journal_capacity(identifier)
+                raise
+            # Its end may reach the model before this call's result is applied:
+            # Core holds the notification until the next model call.
+            self._start_barrier(identifier).set_result("accepted")
+        return True
 
     def _start_barrier(
         self, process_identifier: str

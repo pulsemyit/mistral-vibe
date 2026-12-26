@@ -23,6 +23,7 @@ from mistralai_vibe_local_harness.vibe._processes._backend import (
     WorkingDirectoryError,
 )
 from mistralai_vibe_local_harness.vibe._processes._output import (
+    RETAINED_SEGMENTS,
     OutputPage,
     ProcessOutputStore,
 )
@@ -31,6 +32,9 @@ logger = logging.getLogger("vibe.unified_harness.processes")
 
 _TERMINATION_TIMEOUT_SECONDS = 2.0
 _READER_DRAIN_TIMEOUT_SECONDS = 2.0
+_ADOPTED_RETAINED_SEGMENTS = 2
+"""Output segments kept of an adopted command (16 MiB), which starts without the
+agent asking for a background process."""
 
 type StoredTerminalStatus = Literal["completed", "failed", "stopped", "orphaned"]
 type TerminalStatus = StoredTerminalStatus | Literal["released"]
@@ -172,6 +176,29 @@ class SessionProcessManager:
         )
         return cast(ProcessStarted, result)
 
+    async def adopt(
+        self, request: ProcessStartRequest, terminal: ManagedTerminal
+    ) -> ProcessStarted:
+        """Own ``terminal``, whose command already runs, as if started here.
+
+        A failure leaves the command to the caller, except once the manager
+        shuts down: it is then stopped.
+        """
+        operation_id = f"adopt:{request.process_id}"
+        try:
+            result = await self._execute_once(
+                operation_id,
+                "start",
+                request.process_id,
+                request.process_id,
+                lambda: self._start(request, adopted=terminal),
+            )
+        finally:
+            receipt = self.receipt(operation_id)
+            if receipt is not None and receipt.future.done():
+                self.acknowledge(operation_id, request.process_id)
+        return cast(ProcessStarted, result)
+
     async def write(
         self, operation_id: str, request_sha256: str, process_id: str, data: bytes
     ) -> ProcessWriteResult:
@@ -292,6 +319,10 @@ class SessionProcessManager:
         entry = self._get_entry(process_id)
         with entry.condition:
             return entry.terminal_snapshot
+
+    def holds_process(self, process_id: str) -> bool:
+        with self._lock:
+            return process_id in self._entries
 
     def has_live_process(self, process_id: str) -> bool:
         with self._lock:
@@ -490,7 +521,9 @@ class SessionProcessManager:
                     if self._active_writes.get(queued.process_id) is receipt:
                         del self._active_writes[queued.process_id]
 
-    def _start(self, request: ProcessStartRequest) -> ProcessStarted:
+    def _start(
+        self, request: ProcessStartRequest, *, adopted: ManagedTerminal | None = None
+    ) -> ProcessStarted:
         with self._lock:
             if not self._accepting:
                 raise _shutdown_error("start", request.process_id)
@@ -501,7 +534,13 @@ class SessionProcessManager:
                     {"processId": request.process_id},
                 )
         try:
-            output = ProcessOutputStore.create(self._session_root, request.process_id)
+            output = ProcessOutputStore.create(
+                self._session_root,
+                request.process_id,
+                retained_segments=(
+                    RETAINED_SEGMENTS if adopted is None else _ADOPTED_RETAINED_SEGMENTS
+                ),
+            )
         except OSError as error:
             raise ProcessManagerError(
                 "process_start_failed",
@@ -509,7 +548,7 @@ class SessionProcessManager:
                 {"processId": request.process_id, "stage": "output_initialization"},
             ) from error
         try:
-            terminal = self._backend.start_terminal(
+            terminal = adopted or self._backend.start_terminal(
                 shell=request.shell,
                 command=request.command,
                 cwd=request.cwd,

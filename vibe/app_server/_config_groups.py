@@ -76,6 +76,7 @@ SETTING_GROUPS: tuple[tuple[str, str, frozenset[str]], ...] = (
             "max_concurrent_subagents",
             "enable_background_processes",
             "headless_keep_processes",
+            "keep_timed_out_commands",
             "wake_on_process_end",
             "max_goal_token_budget",
             "enable_verification_reminder",

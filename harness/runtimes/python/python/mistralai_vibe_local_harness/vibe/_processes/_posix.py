@@ -22,6 +22,9 @@ from mistralai_vibe_local_harness.vibe._processes._backend import (
     PtyBackend,
     TerminalBackendError,
 )
+from mistralai_vibe_local_harness.vibe._processes._command_terminal import (
+    CommandTerminal,
+)
 from mistralai_vibe_local_harness.vibe._sandbox_helper import (
     ProcessTree,
     ShellNotFoundError,
@@ -289,8 +292,10 @@ def _helper_argv(request_fd: int, status_fd: int, slave_fd: int) -> list[str]:
     ]
 
 
-def _require_posix_terminal(terminal: ManagedTerminal) -> PosixTerminal:
-    if not isinstance(terminal, PosixTerminal):
+def _require_posix_terminal(
+    terminal: ManagedTerminal,
+) -> PosixTerminal | CommandTerminal:
+    if not isinstance(terminal, PosixTerminal | CommandTerminal):
         raise TerminalBackendError("POSIX backend received a foreign terminal")
     return terminal
 
