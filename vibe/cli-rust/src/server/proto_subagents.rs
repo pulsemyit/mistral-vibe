@@ -67,9 +67,27 @@ pub struct SubagentRun {
     pub steps: Option<u64>,
 }
 
+/// What the session's result reviews took (app-server `ResultReviewRun`).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ResultReviewRun {
+    pub reviews: u64,
+    pub sent_back: u64,
+    pub failed: u64,
+    pub remarks: u64,
+    pub restored_files: u64,
+    pub usage: SubagentUsage,
+    pub cost_usd: f64,
+    pub steps: u64,
+}
+
 /// `session/subagents/read` result, in spawn order.
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SubagentsReadResponse {
     #[serde(default)]
     pub subagents: Vec<SubagentRun>,
+    /// Absent when no turn was reviewed.
+    #[serde(default)]
+    pub result_review: Option<ResultReviewRun>,
 }

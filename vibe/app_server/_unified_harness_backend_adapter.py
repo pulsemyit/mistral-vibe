@@ -515,6 +515,13 @@ from vibe.app_server._repository_root import (
     guess_gone_checkouts,
     locate_checkout,
 )
+from vibe.app_server._result_review import (
+    READ_TOOL_NAME,
+    SHELL_TOOL_NAMES,
+    ResultReview,
+    ReviewerHost,
+    ReviewSubject,
+)
 from vibe.app_server._review import ReviewRequestHandler
 from vibe.app_server._root_session import rebind_history_with_checkpoint
 from vibe.app_server._runtime_host import LocalRuntimeHost, stored_runtime_type
@@ -1385,6 +1392,7 @@ from vibe.core.types import (
     UsageSnapshot,
 )
 from vibe.core.utils.fetch_wait import BackgroundFetch, FetchWait
+from vibe.core.utils.matching import name_matches
 from vibe.core.utils.shell import manual_shell_command_environment
 from vibe.observability.logging import (
     get_log_level_chain,
@@ -9574,6 +9582,7 @@ class UnifiedHarnessBackendHostAdapter:  # noqa: PLR0904 - implements app-server
             self._session_titler(adapter, telemetry),
             release=self._open_sessions.own_titles(session.session_id, adapter),
         )
+        adapter.offer_result_review(self)
         self._adapters[session.session_id] = adapter
         return adapter
 
@@ -15152,6 +15161,7 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         )
         if self.runtime_host.runtime_type != "target":
             register_session(session.session_id, self._remind_verification)
+        self._result_review: ResultReview | None = None
         # Goal notes sent into a running turn go one at a time, in the order
         # they were made, so an older note never lands after a newer one.
         self._goal_steers = asyncio.Lock()
@@ -15220,6 +15230,88 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             logger.warning("Failed to send the verification reminder", exc_info=exc)
             return False
         return True
+
+    def offer_result_review(self, host: ReviewerHost) -> None:
+        """Let ``host`` open the reviewers of this session's turns.
+
+        The hooks that ask for a review run on the local runtime only.
+        """
+        if self.runtime_host.runtime_type != "target":
+            self._result_review = ResultReview(self, host)
+
+    async def review_subject(self, turn_id: str) -> ReviewSubject | None:
+        """What a review of the running turn needs, None when it takes none.
+
+        A goal's turns take none: the goal checks its own work. Nor does a
+        session without a shell: a reviewer could not reproduce anything.
+        """
+        config = self._context.config_orchestrator.config
+        tools = tuple(
+            name
+            for name in (READ_TOOL_NAME, *SHELL_TOOL_NAMES)
+            if (not config.enabled_tools or name_matches(name, config.enabled_tools))
+            and not name_matches(name, config.disabled_tools)
+        )
+        if (
+            self._closed
+            or not config.enable_result_review
+            or self._session.active_turn_id != turn_id
+            or self._goal.bound(turn_id)
+            or not any(name in tools for name in SHELL_TOOL_NAMES)
+        ):
+            return None
+        turns = await self._turns_list(
+            SessionTurnsListParams(session_id=self.session_id)
+        )
+        turn = next((turn for turn in turns.items if turn.id == turn_id), None)
+        messages = await self._user_messages()
+        if turn is None or not messages:
+            return None
+        return ReviewSubject(
+            messages=tuple(messages),
+            started_at=turn.started_at / 1000,
+            cwd=self._cwd_path(),
+            settings=replace(self.settings(), model=self._session_model().alias),
+            tools=tools,
+        )
+
+    async def _user_messages(self) -> list[str]:
+        """What the user wrote in the session, oldest first."""
+        messages: list[str] = []
+        page = PageRequest(limit=500)
+        while True:
+            read = await self._history_list(
+                SessionHistoryListParams(session_id=self.session_id, page=page)
+            )
+            messages[:0] = [
+                entry.text
+                for entry in sorted(read.items, key=lambda entry: entry.created_at)
+                if isinstance(entry, PublicMessageEntry)
+                and entry.role == "user"
+                and entry.source != "harness"
+                and entry.text.strip()
+            ]
+            if read.next_cursor is None or read.next_cursor == page.cursor:
+                return messages
+            page = PageRequest(cursor=read.next_cursor, limit=500)
+
+    async def extend_turn(self, turn_id: str, note: str) -> bool:
+        """Keep the running turn ``turn_id`` going with ``note``, a hidden one."""
+        if self._closed or self._session.active_turn_id != turn_id:
+            return False
+        try:
+            await harness_call(
+                self._commands.steer_context(
+                    self.session_id, turn_id, note, extend_turn=True
+                )
+            )
+        except SessionBackendError as exc:
+            logger.warning("Failed to send a review back", exc_info=exc)
+            return False
+        return True
+
+    def tell_user(self, message: str, *, level: str = "info") -> None:
+        self._publish_notice(message, level=level)
 
     async def tell_model(self, note: str) -> None:
         """A hidden note the model reads at its next turn; only sent while idle."""
@@ -17308,7 +17400,14 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             case "session/subagents/read":
                 read_params = validate_params(SessionSubagentsReadParams, raw_params)
                 self._require_session(read_params.session_id)
-                return await self._read_subagents(read_params.timeout_ms)
+                read = await self._read_subagents(read_params.timeout_ms)
+                return read.model_copy(
+                    update={
+                        "result_review": None
+                        if self._result_review is None
+                        else self._result_review.summary()
+                    }
+                )
             case _:
                 raise method_not_found(method)
 

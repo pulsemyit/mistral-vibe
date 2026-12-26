@@ -226,6 +226,26 @@ class RunSubagent(BaseModel):
     journal_dir: str | None = None
 
 
+class RunResultReview(BaseModel):
+    """What the result reviews of the run took (``enable_result_review``).
+
+    ``sent_back`` counts the reviews that made the agent work again, ``failed``
+    those that broke off. ``usage``, ``cost_usd`` and ``steps`` are the
+    reviewers' own; the run's count none of them.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    reviews: int
+    sent_back: int
+    failed: int
+    remarks: int
+    restored_files: int
+    usage: RunUsage
+    cost_usd: float
+    steps: int
+
+
 class RunExport(RunResult):
     # Ignored rather than forbidden: readers parse exports back, and
     # ``exit_code`` is computed, so a forbidding model rejects its own dump.
@@ -242,6 +262,10 @@ class RunExport(RunResult):
     # Left out of the export when the session spawned none.
     subagents: list[RunSubagent] | None = Field(
         default=None, exclude_if=lambda value: not value
+    )
+    # Left out of the export when no turn was reviewed.
+    result_review: RunResultReview | None = Field(
+        default=None, exclude_if=lambda value: value is None
     )
 
     @computed_field

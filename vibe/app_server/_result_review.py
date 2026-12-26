@@ -1,0 +1,753 @@
+"""Builtin hooks that have a fresh reviewer check a Turn's result before it ends.
+
+When the model gives the final answer of a Turn that changed files, a
+``post_agent_turn`` hook opens a separate, short-lived Session: the reviewer.
+It gets the user's own messages and the list of changed files, never what the
+main agent thought, did or concluded. Its Session is deleted once it answers,
+and nothing it reads or writes enters the main Session's context, whose
+already sent prefix stays as it is.
+
+The Turn goes on only for a defect the reviewer reproduced. What makes one is
+checked here, not left to the reviewer's word: the requirement it cites must be
+in the user's messages, and the command it cites must be one it really ran.
+Anything less is a remark, told to the user and never to a Turn that would
+otherwise end. A review that fails, times out or cannot be read ends the Turn
+normally.
+
+The reviewer has no file editing tool, but its shell can still write. The files
+the main agent wrote with its own tools are put back if a review altered them;
+other files it alters are not.
+
+The handlers are Host-global, like the AGENTS.md builtin, and a Session binds
+them when ``enable_result_review`` is on as its context is built.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections import deque
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
+from itertools import islice
+import os
+from pathlib import Path
+import stat
+import time
+from typing import Protocol
+import weakref
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from mistralai_vibe_local_harness.protocol import (
+    RustAcceptCandidate,
+    RustAlwaysHookSelector,
+    RustCompletionHookAccept,
+    RustCompletionHookInput,
+    RustHarnessHookBinding,
+    RustPostAgentTurnHookResult,
+    RustPostToolCallHookInput,
+    RustPostToolCallHookResult,
+    RustPostToolCallOutput,
+    RustRuntimeBuiltinToolCall,
+    RustToolSuccessResult,
+)
+from mistralai_vibe_local_harness.vibe import (
+    AcceptOrRetryPostAgentHandler,
+    CompiledHooks,
+    HookContext,
+    HookHandlers,
+)
+from vibe.app_server._session_backend_port import SessionBackend, SessionLifecycleResult
+from vibe.app_server._session_spawn import SessionSettings
+from vibe.app_server.events import (
+    CallbackRequested,
+    HistoryEntryAdded,
+    HistoryEntryUpdated,
+    StatsUpdated,
+    TurnCompleted,
+)
+from vibe.app_server.models import (
+    AgentStatsSnapshot,
+    PublicMessageEntry,
+    TextContentBlock,
+)
+from vibe.app_server.protocol import (
+    CallbackResult,
+    CallbackResultError,
+    CallbackResultParams,
+    EmptyResponse,
+    ModelConfigWriteParams,
+    ResultReviewRun,
+    SessionDeleteParams,
+    SessionKind,
+    SessionOptions,
+    SessionReadParams,
+    SessionStartParams,
+    SubagentUsage,
+    TurnStartParams,
+)
+from vibe.observability.logging import logger
+from vibe.utils import VIBE_WARNING_TAG
+from vibe.utils.pricing import session_token_cost
+
+REVIEW_TOOL_HOOK_BINDING_ID = "builtin:result_review_facts"
+REVIEW_ANSWER_HOOK_BINDING_ID = "builtin:result_review"
+
+MAX_SEND_BACKS = 2
+MAX_REVIEWER_MODEL_CALLS = 25
+REVIEW_TIMEOUT_SECONDS = 900.0
+_DELETE_WAIT_SECONDS = 15.0
+
+# A fix, its check and the answer.
+_MIN_MODEL_CALLS_LEFT = 3
+
+_BASH_TOOL_NAME = "file_system.bash"
+_WRITE_TOOL_PATH_ARGUMENTS = {
+    "file_system.write_file": "path",
+    "file_system.edit": "file_path",
+}
+READ_TOOL_NAME = "read_file"
+SHELL_TOOL_NAMES = ("bash", "powershell", "git_bash")
+
+_MAX_REQUEST_CHARS = 60_000
+_MAX_LISTED_FILES = 200
+_MAX_SCANNED_ENTRIES = 20_000
+_MAX_KEPT_FILE_BYTES = 5_000_000
+_MAX_DEFECTS = 5
+_MAX_REMARKS = 5
+_MAX_FIELD_CHARS = 2_000
+# Caches, dependencies and build output a command writes on its own. Hidden
+# folders are skipped as well.
+_SKIPPED_FOLDERS = frozenset({
+    "__pycache__",
+    "build",
+    "dist",
+    "node_modules",
+    "target",
+    "venv",
+})
+_SYSTEM_FOLDERS = frozenset({"/dev", "/proc", "/run", "/sys"})
+
+REVIEWER_INSTRUCTIONS = """\
+You review work another agent just finished, before it is handed to the user. \
+You did not do the work and you are not told what that agent thought or \
+concluded. You get the user's own messages and the files that changed.
+
+Work in this order:
+1. From the user's messages alone, list every requirement: what must exist, \
+exact names, paths, formats and values, limits, priorities between goals, \
+"as good as possible" goals, and passages that can be read in more than one way.
+2. For each one, try to prove the result wrong by running commands. Start with \
+the requirements that are easiest to forget. Check the real result, with inputs \
+of your own, rather than the agent's tests. When the request gives examples and \
+the result must work on other data, passing them all proves nothing: check that it \
+was not only fitted to them, with examples held back or new cases built from the \
+request.
+3. Before you report a defect, run the command that shows it once more, and look \
+for an explanation in which the result is right.
+
+Do not change the work: do not edit, move or delete any file of the project, do \
+not install anything, and do not stop or restart a process you did not start. \
+Write what you need for your checks in a new temporary folder outside the \
+project. You have few steps and little time: check what matters most, then \
+answer.
+
+A defect needs all of: a requirement copied word for word from the user's \
+messages, the exact command you ran, what it printed, and what the requirement \
+says it should have been. Another reading of an ambiguous passage, a goal that \
+could be reached a little better, a style preference, a missing extra or \
+something you could not check is a remark, not a defect. No defect is a normal, \
+frequent outcome: never invent one.
+
+End with only this JSON object, and no other text:
+{"defects": [{"requirement": "...", "command": "...", "observed": "...", \
+"expected": "..."}], "remarks": ["..."]}"""
+
+_SEND_BACK_INTRO = (
+    "An independent reviewer, who saw only the user's messages and the list of"
+    " changed files, reproduced the defects below. Check each one yourself. Fix"
+    " those that are real. If one is wrong, do not change your work for it: show"
+    " why with a command or the user's own words. Then give your complete final"
+    " answer."
+)
+
+
+class _Report(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+
+class ReportedDefect(_Report):
+    requirement: str
+    command: str
+    observed: str
+    expected: str
+
+
+class ReviewReport(_Report):
+    defects: list[ReportedDefect]
+    remarks: list[str] = Field(default_factory=list)
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewSubject:
+    """What the main Session gives a review of its running Turn."""
+
+    messages: tuple[str, ...]
+    """The user's messages, oldest first, word for word."""
+    started_at: float
+    """When the Turn started, in seconds since the epoch."""
+    cwd: Path
+    settings: SessionSettings
+    tools: tuple[str, ...]
+    """The reviewer's tools: those of the main Session that do not edit."""
+
+
+class ReviewedSession(Protocol):
+    @property
+    def session_id(self) -> str: ...
+
+    async def review_subject(self, turn_id: str) -> ReviewSubject | None:
+        """The Turn's subject, or None when this Session takes no review now."""
+        ...
+
+    async def extend_turn(self, turn_id: str, note: str) -> bool:
+        """Keep the Turn going with a model-only note; False when it cannot."""
+        ...
+
+    def tell_user(self, message: str, *, level: str = "info") -> None: ...
+
+
+class ReviewerHost(Protocol):
+    async def start(self, params: SessionStartParams) -> SessionLifecycleResult: ...
+
+    async def delete(self, params: SessionDeleteParams) -> EmptyResponse: ...
+
+
+@dataclass(frozen=True, slots=True)
+class _Verdict:
+    defects: tuple[ReportedDefect, ...] = ()
+    remarks: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class _KeptFile:
+    content: bytes
+    mode: int
+
+
+@dataclass(slots=True)
+class _TurnState:
+    turn_id: str
+    send_backs: int = 0
+    # Changes older than this were already reviewed.
+    reviewed_until: float | None = None
+    files: dict[Path, None] = field(default_factory=dict)
+    # Those of ``files`` the agent wrote with its own tools.
+    written: dict[Path, None] = field(default_factory=dict)
+
+
+_SESSIONS: weakref.WeakValueDictionary[str, ResultReview] = (
+    weakref.WeakValueDictionary()
+)
+# The commands each open reviewer Session ran.
+_REVIEWER_COMMANDS: dict[str, list[str]] = {}
+
+
+class ResultReview:
+    """Reviews one root Session's Turns, and counts what that took."""
+
+    def __init__(self, session: ReviewedSession, host: ReviewerHost) -> None:
+        self._session = session
+        self._host = host
+        self._turn = _TurnState("")
+        self._written: dict[Path, None] = {}
+        self._ran_command = False
+        self._run = ResultReviewRun()
+        self._deletes: set[asyncio.Task[None]] = set()
+        _SESSIONS[session.session_id] = self
+
+    def summary(self) -> ResultReviewRun | None:
+        """What the reviews took so far, None before the first one."""
+        return self._run.model_copy(deep=True) if self._run.reviews else None
+
+    def record_command(self) -> None:
+        self._ran_command = True
+
+    def record_write(self, path: Path) -> None:
+        self._written[path] = None
+
+    async def review_answer(self, context: HookContext) -> None:
+        """Review the Turn whose final answer ``context`` belongs to, and send the
+        work back for the defects the review reproduced.
+        """
+        turn_id = context.turn_id or ""
+        if self._turn.turn_id != turn_id:
+            self._turn = _TurnState(turn_id)
+        changed = bool(self._written) or self._ran_command
+        written, self._written = self._written, {}
+        ran_command, self._ran_command = self._ran_command, False
+        if (
+            not changed
+            or self._turn.send_backs >= MAX_SEND_BACKS
+            or context.keep_answer is None
+            or not _affordable(context)
+        ):
+            return
+        subject = await self._session.review_subject(turn_id)
+        if subject is None:
+            return
+        files = dict.fromkeys(written)
+        if ran_command:
+            since = self._turn.reviewed_until or subject.started_at
+            files |= dict.fromkeys(
+                await asyncio.to_thread(_files_changed_since, subject.cwd, since)
+            )
+        if not files:
+            return
+        self._turn.files |= files
+        self._turn.written |= written
+        verdict = await self._review(
+            subject, tuple(self._turn.files), tuple(self._turn.written)
+        )
+        self._turn.reviewed_until = time.time()
+        if verdict is None:
+            return
+        if verdict.defects and await self._session.extend_turn(
+            turn_id, _send_back_note(verdict)
+        ):
+            self._turn.send_backs += 1
+            self._run.sent_back += 1
+            context.keep_answer()
+        elif verdict.remarks:
+            self._session.tell_user(
+                "Result review remarks:\n"
+                + "\n".join(f"- {remark}" for remark in verdict.remarks)
+            )
+
+    async def _review(
+        self, subject: ReviewSubject, files: Sequence[Path], written: Sequence[Path]
+    ) -> _Verdict | None:
+        self._session.tell_user("Reviewing the result before finishing")
+        self._run.reviews += 1
+        kept = await asyncio.to_thread(_keep_files, written)
+        try:
+            async with asyncio.timeout(REVIEW_TIMEOUT_SECONDS):
+                answer, commands = await self._ask_reviewer(subject, files)
+            verdict = _verdict(answer, subject.messages, commands)
+        except Exception as exc:
+            logger.warning("The result review did not complete", exc_info=exc)
+            verdict = None
+        finally:
+            restored = await asyncio.to_thread(_restore_files, kept)
+            self._run.restored_files += len(restored)
+        if restored:
+            self._session.tell_user(
+                "The result review altered files, which were put back: "
+                + ", ".join(map(str, restored)),
+                level="warning",
+            )
+        if verdict is None:
+            self._run.failed += 1
+        else:
+            self._run.remarks += len(verdict.remarks)
+        return verdict
+
+    async def _ask_reviewer(
+        self, subject: ReviewSubject, files: Sequence[Path]
+    ) -> tuple[str, list[str]]:
+        """The reviewer's last message, and the commands it ran."""
+        started = await self._host.start(
+            SessionStartParams(
+                agent_config=SessionOptions(
+                    cwd=str(subject.cwd),
+                    agent=subject.settings.agent,
+                    approval_policy=subject.settings.approval_policy,
+                    system_prompt=REVIEWER_INSTRUCTIONS,
+                    enabled_tools=list(subject.tools),
+                    max_turns=MAX_REVIEWER_MODEL_CALLS,
+                    headless=True,
+                ),
+                kind=SessionKind.EPHEMERAL,
+                title="Result review",
+            )
+        )
+        reviewer = started.backend
+        commands = _REVIEWER_COMMANDS.setdefault(reviewer.session_id, [])
+        try:
+            return await self._reviewer_answer(reviewer, subject, files), commands
+        finally:
+            _REVIEWER_COMMANDS.pop(reviewer.session_id, None)
+            await self._delete(reviewer.session_id)
+
+    async def _reviewer_answer(
+        self, reviewer: SessionBackend, subject: ReviewSubject, files: Sequence[Path]
+    ) -> str:
+        session_id = reviewer.session_id
+        written = await reviewer.write_model_config(
+            ModelConfigWriteParams(
+                session_id=session_id,
+                model_alias=subject.settings.model,
+                reasoning_effort=subject.settings.reasoning_effort,
+                session_only=True,
+            )
+        )
+        if written.response.rejected or written.response.failures:
+            raise RuntimeError("the reviewer cannot run on the session's model")
+        subscription = await reviewer.subscribe(
+            SessionReadParams(session_id=session_id)
+        )
+        stats = AgentStatsSnapshot()
+        answer = ""
+        try:
+            await reviewer.start_turn(
+                TurnStartParams(
+                    session_id=session_id,
+                    message=[TextContentBlock(text=_brief(subject.messages, files))],
+                )
+            )
+            async for item in subscription.events:
+                match item.event:
+                    case (
+                        HistoryEntryAdded(
+                            entry=PublicMessageEntry(role="assistant") as entry
+                        )
+                        | HistoryEntryUpdated(
+                            entry=PublicMessageEntry(role="assistant") as entry
+                        )
+                    ):
+                        answer = entry.text
+                    case StatsUpdated(params=params):
+                        stats = params.stats
+                    case CallbackRequested(callback=callback):
+                        # No one watches this Session: what it may not do on its
+                        # own, it does not do.
+                        await reviewer.respond_to_callback(
+                            CallbackResultParams(
+                                session_id=callback.session_id,
+                                result=CallbackResult(
+                                    callback_id=callback.callback_id,
+                                    error=CallbackResultError(
+                                        message="A review cannot ask for approval"
+                                    ),
+                                ),
+                            )
+                        )
+                    case TurnCompleted(turn=turn) if turn.session_id == session_id:
+                        if turn.status != "completed":
+                            raise RuntimeError(f"the reviewer's turn {turn.status}")
+                        return answer
+                    case _:
+                        pass
+            raise RuntimeError("the reviewer's events ended before its turn")
+        finally:
+            self._count(stats)
+            aclose = getattr(subscription.events, "aclose", None)
+            if aclose is not None:
+                await aclose()
+
+    async def _delete(self, session_id: str) -> None:
+        async def delete() -> None:
+            try:
+                await self._host.delete(SessionDeleteParams(session_id=session_id))
+            except Exception as exc:
+                logger.warning("Could not delete a reviewer's session", exc_info=exc)
+
+        # Never cancelled, even with the review: the delete is what stops the
+        # reviewer's model calls and commands. A slow one only stops being waited for.
+        task = asyncio.create_task(delete(), name="vibe-result-review-delete")
+        self._deletes.add(task)
+        task.add_done_callback(self._deletes.discard)
+        await asyncio.wait({task}, timeout=_DELETE_WAIT_SECONDS)
+
+    def _count(self, stats: AgentStatsSnapshot) -> None:
+        usage = self._run.usage
+        self._run.usage = SubagentUsage(
+            input_tokens=usage.input_tokens + stats.session_prompt_tokens,
+            output_tokens=usage.output_tokens + stats.session_completion_tokens,
+            cached_input_tokens=usage.cached_input_tokens + stats.session_cached_tokens,
+            total_tokens=usage.total_tokens + stats.session_total_llm_tokens,
+        )
+        self._run.steps += stats.model_calls or 0
+        self._run.cost_usd += session_token_cost(
+            prompt_tokens=stats.session_prompt_tokens,
+            completion_tokens=stats.session_completion_tokens,
+            cached_tokens=stats.session_cached_tokens,
+            input_price_per_million=stats.input_price_per_million,
+            output_price_per_million=stats.output_price_per_million,
+            cached_input_price_per_million=stats.cached_input_price_per_million,
+        )
+
+
+def _affordable(context: HookContext) -> bool:
+    """Whether the run's limits leave room to act on a review.
+
+    What a review spends is outside the run's token and price limits, so such a
+    limit rules it out.
+    """
+    calls_left = context.model_calls_left
+    return context.config.completion_budget is None and (
+        calls_left is None or calls_left >= _MIN_MODEL_CALLS_LEFT
+    )
+
+
+def _brief(messages: Sequence[str], files: Sequence[Path]) -> str:
+    kept: list[str] = []
+    budget = _MAX_REQUEST_CHARS
+    for message in reversed(messages):
+        budget -= len(message)
+        # The latest one is the request itself: it is never cut.
+        if kept and budget < 0:
+            break
+        kept.insert(0, message)
+    omitted = len(messages) - len(kept)
+    blocks = "\n".join(f"<message>\n{message}\n</message>" for message in kept)
+    listed = "\n".join(f"- {path}" for path in files[:_MAX_LISTED_FILES])
+    more = len(files) - _MAX_LISTED_FILES
+    return (
+        "The user's messages, oldest first and word for word. The last ones are"
+        " the current request; the agent's replies between them are left out."
+        + (f" {omitted} older messages are left out." if omitted else "")
+        + f"\n<user_messages>\n{blocks}\n</user_messages>\n\n"
+        "The files that changed, as far as Vibe can tell (a deleted file is not"
+        f" listed):\n{listed}" + (f"\n- and {more} more" if more > 0 else "")
+    )
+
+
+def _plain(text: str) -> str:
+    """``text`` without what a faithful quote may change: spacing, case, quotes."""
+    text = text.translate(str.maketrans("“”‘’`", "\"\"'''"))
+    return " ".join(text.split()).strip("\"' .…").casefold()
+
+
+def parse_report(answer: str) -> ReviewReport:
+    """The report in the reviewer's answer. Raises ``ValueError`` without one."""
+    start, end = answer.find("{"), answer.rfind("}")
+    if start < 0 or end < start:
+        raise ValueError("the review holds no JSON object")
+    try:
+        return ReviewReport.model_validate_json(answer[start : end + 1])
+    except ValidationError as error:
+        raise ValueError("the review does not have the expected shape") from error
+
+
+def _is_reproduced(
+    defect: ReportedDefect, request: str, commands: Sequence[str]
+) -> bool:
+    requirement, command = _plain(defect.requirement), " ".join(defect.command.split())
+    observed, expected = _plain(defect.observed), _plain(defect.expected)
+    return bool(
+        requirement
+        and requirement in request
+        and command
+        and any(command in " ".join(ran.split()) for ran in commands)
+        and expected
+        and observed != expected
+    )
+
+
+def _verdict(answer: str, messages: Sequence[str], commands: Sequence[str]) -> _Verdict:
+    """The report with every defect that lacks its proof turned into a remark."""
+    report = parse_report(answer)
+    request = _plain("\n".join(messages))
+    defects: list[ReportedDefect] = []
+    remarks = [remark.strip() for remark in report.remarks if remark.strip()]
+    for defect in report.defects:
+        if _is_reproduced(defect, request, commands):
+            defects.append(defect)
+        else:
+            remarks.append(
+                f"Not reproduced: {defect.requirement}"
+                f" (expected {defect.expected}, saw {defect.observed})"
+            )
+    return _Verdict(
+        tuple(defects[:_MAX_DEFECTS]),
+        tuple(_short(remark) for remark in remarks[:_MAX_REMARKS]),
+    )
+
+
+def _short(text: str) -> str:
+    text = text.strip()
+    if len(text) <= _MAX_FIELD_CHARS:
+        return text
+    return f"{text[:_MAX_FIELD_CHARS]} […]"
+
+
+def _send_back_note(verdict: _Verdict) -> str:
+    defects = "\n\n".join(
+        f"Defect {number}\n"
+        f"Requirement: {_short(defect.requirement)}\n"
+        f"Command: {_short(defect.command)}\n"
+        f"Observed: {_short(defect.observed)}\n"
+        f"Expected: {_short(defect.expected)}"
+        for number, defect in enumerate(verdict.defects, start=1)
+    )
+    remarks = "".join(f"\n- {remark}" for remark in verdict.remarks)
+    return (
+        f"<{VIBE_WARNING_TAG}>{_SEND_BACK_INTRO}\n\n{defects}"
+        + (f"\n\nRemarks, for information only:{remarks}" if remarks else "")
+        + f"</{VIBE_WARNING_TAG}>"
+    )
+
+
+def _files_changed_since(root: Path, since: float) -> list[Path]:
+    """The regular files under ``root`` changed since ``since``, nearest first.
+
+    It reads the change time, which a copy or a move also sets. It stops after
+    a bounded number of entries, so a huge tree is only searched near its root.
+    """
+    found: list[Path] = []
+    folders = deque([str(root)])
+    left = _MAX_SCANNED_ENTRIES
+    while folders and left > 0:
+        try:
+            with os.scandir(folders.popleft()) as scan:
+                entries = list(islice(scan, left))
+        except OSError:
+            continue
+        left -= len(entries)
+        for entry in entries:
+            if _is_searched_folder(entry):
+                folders.append(entry.path)
+            elif _is_file_changed_since(entry, since):
+                found.append(Path(entry.path))
+    return found
+
+
+def _is_searched_folder(entry: os.DirEntry[str]) -> bool:
+    return entry.is_dir(follow_symlinks=False) and not (
+        entry.name.startswith(".")
+        or entry.name in _SKIPPED_FOLDERS
+        or entry.path in _SYSTEM_FOLDERS
+    )
+
+
+def _is_file_changed_since(entry: os.DirEntry[str], since: float) -> bool:
+    try:
+        return (
+            entry.is_file(follow_symlinks=False)
+            and entry.stat(follow_symlinks=False).st_ctime >= since
+        )
+    except OSError:
+        return False
+
+
+def _keep_files(paths: Sequence[Path]) -> dict[Path, _KeptFile]:
+    kept: dict[Path, _KeptFile] = {}
+    for path in paths:
+        try:
+            status = path.stat()
+            if stat.S_ISREG(status.st_mode) and status.st_size <= _MAX_KEPT_FILE_BYTES:
+                kept[path] = _KeptFile(path.read_bytes(), stat.S_IMODE(status.st_mode))
+        except OSError:
+            continue
+    return kept
+
+
+def _restore_files(kept: dict[Path, _KeptFile]) -> list[Path]:
+    restored: list[Path] = []
+    for path, file in kept.items():
+        if _keep_files([path]).get(path) == file:
+            continue
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(file.content)
+            path.chmod(file.mode)
+        except OSError as exc:
+            logger.warning("Could not put back a reviewed file", exc_info=exc)
+            continue
+        restored.append(path)
+    return restored
+
+
+def result_review_hook_handlers() -> HookHandlers:
+    """The Host-global builtin registry payload for ``configure_hook_handlers``."""
+
+    async def record(
+        hook_input: RustPostToolCallHookInput, context: HookContext
+    ) -> RustPostToolCallHookResult:
+        call = hook_input.tool_call.call
+        if isinstance(call, RustRuntimeBuiltinToolCall):
+            _record_call(
+                call,
+                context,
+                succeeded=isinstance(hook_input.tool_result, RustToolSuccessResult),
+            )
+        return RustPostToolCallHookResult(
+            output=RustPostToolCallOutput(tool_result=hook_input.tool_result)
+        )
+
+    async def review(
+        _hook_input: RustCompletionHookInput, context: HookContext
+    ) -> RustPostAgentTurnHookResult:
+        session = _SESSIONS.get(context.session_id)
+        if session is not None and context.session_id not in _REVIEWER_COMMANDS:
+            try:
+                await session.review_answer(context)
+            except Exception as exc:
+                logger.warning("The result review failed", exc_info=exc)
+        return RustPostAgentTurnHookResult(
+            output=RustCompletionHookAccept(acceptance=RustAcceptCandidate())
+        )
+
+    return HookHandlers(
+        post_tool_call={REVIEW_TOOL_HOOK_BINDING_ID: record},
+        post_agent_turn={
+            REVIEW_ANSWER_HOOK_BINDING_ID: AcceptOrRetryPostAgentHandler(review)
+        },
+    )
+
+
+def _record_call(
+    call: RustRuntimeBuiltinToolCall, context: HookContext, *, succeeded: bool
+) -> None:
+    if (commands := _REVIEWER_COMMANDS.get(context.session_id)) is not None:
+        command = call.arguments.get("command")
+        if call.name == _BASH_TOOL_NAME and isinstance(command, str):
+            commands.append(command)
+        return
+    # A subagent's changes are its root's.
+    session = _SESSIONS.get(context.parent_session_id or context.session_id)
+    if session is None:
+        return
+    if call.name == _BASH_TOOL_NAME:
+        session.record_command()
+    elif succeeded and (argument := _WRITE_TOOL_PATH_ARGUMENTS.get(call.name)):
+        path = call.arguments.get(argument)
+        if isinstance(path, str) and path.strip():
+            cwd = Path(context.config.workspace.cwd)
+            session.record_write(cwd / Path(path.strip()).expanduser())
+
+
+def merge_result_review_hooks(hooks: CompiledHooks) -> CompiledHooks:
+    """Bind both builtin hook points after every existing binding."""
+    order = max((binding.order for binding in hooks.bindings), default=-1) + 1
+    bindings = (
+        RustHarnessHookBinding(
+            id=REVIEW_TOOL_HOOK_BINDING_ID,
+            point="post_tool_call",
+            order=order,
+            selector=RustAlwaysHookSelector(),
+        ),
+        RustHarnessHookBinding(
+            id=REVIEW_ANSWER_HOOK_BINDING_ID,
+            point="post_agent_turn",
+            order=order + 1,
+            selector=RustAlwaysHookSelector(),
+        ),
+    )
+    return replace(hooks, bindings=(*hooks.bindings, *bindings))
+
+
+__all__ = [
+    "MAX_SEND_BACKS",
+    "READ_TOOL_NAME",
+    "SHELL_TOOL_NAMES",
+    "ResultReview",
+    "ReviewReport",
+    "ReviewSubject",
+    "ReviewedSession",
+    "ReviewerHost",
+    "merge_result_review_hooks",
+    "parse_report",
+    "result_review_hook_handlers",
+]

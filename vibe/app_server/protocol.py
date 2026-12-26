@@ -1236,8 +1236,32 @@ class SubagentRun(ProtocolModel):
     steps: int | None = None
 
 
+class ResultReviewRun(ProtocolModel):
+    """What the result reviews of a session took, since it was opened.
+
+    ``sentBack`` counts the reviews that made the agent work again, and
+    ``failed`` those that broke off: an error, the time limit or an unreadable
+    answer. ``remarks`` counts what was only reported, ``restoredFiles`` the
+    files put back after a review altered them. ``usage``, ``costUsd`` and
+    ``steps`` are the reviewers' own: the session's count none of them.
+    """
+
+    reviews: int = 0
+    sent_back: int = 0
+    failed: int = 0
+    remarks: int = 0
+    restored_files: int = 0
+    usage: SubagentUsage = Field(default_factory=SubagentUsage)
+    cost_usd: float = 0.0
+    steps: int = 0
+
+
 class SessionSubagentsReadResponse(ProtocolModel):
     subagents: list[SubagentRun] = Field(default_factory=list)
+    # Absent when no turn was reviewed.
+    result_review: ResultReviewRun | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class SessionListParams(ProtocolModel):

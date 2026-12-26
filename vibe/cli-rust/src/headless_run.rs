@@ -172,6 +172,7 @@ impl HeadlessRun {
             final_response: None,
             session_dir: None,
             subagents: Vec::new(),
+            result_review: None,
         })
     }
 
@@ -223,6 +224,7 @@ impl HeadlessRun {
             limits: self.stop.limits().clone(),
             exit_code: report.result.outcome.exit_code(),
             subagents: export_subagents(output_dir, &report.subagents),
+            result_review: report.result_review.clone(),
         };
         write_run_export(output_dir, &export)
     }

@@ -62,7 +62,11 @@ fn fake_server_scripts_subagents() {
                     "sessionDir": "/stores/c1",
                     "usage": {"inputTokens": 1000, "outputTokens": 10, "cachedInputTokens": 400, "totalTokens": 1010},
                     "costUsd": 0.00146, "steps": 3,
-                }]}),
+                }], "resultReview": {
+                    "reviews": 2, "sentBack": 1, "failed": 0, "remarks": 1, "restoredFiles": 0,
+                    "usage": {"inputTokens": 500, "outputTokens": 20, "cachedInputTokens": 100, "totalTokens": 520},
+                    "costUsd": 0.002, "steps": 7,
+                }}),
             ),
             _ => reply(id, Value::Null),
         }
@@ -120,7 +124,7 @@ async fn a_server_without_the_methods_does_not_hold_the_run() {
     .await
     .expect("the wait gives up");
     let results = stop_subagents(&client, "old-server", "the run stopped", ends).await;
-    let subagents = read_subagents(&client, "old-server", ends).await;
+    let (subagents, _) = read_subagents(&client, "old-server", ends).await;
 
     assert!(results.is_empty());
     assert!(subagents.is_empty());
@@ -161,7 +165,7 @@ async fn the_report_reads_the_subagents_leaving_time_to_stop_the_session() {
     let (client, _notifications, _child) = scripted_server().await;
     let ends = Instant::now() + Duration::from_secs(10);
 
-    let subagents = read_subagents(&client, "root", ends).await;
+    let (subagents, review) = read_subagents(&client, "root", ends).await;
 
     let [report] = subagents.as_slice() else {
         panic!("one subagent: {subagents:?}");
@@ -174,6 +178,9 @@ async fn the_report_reads_the_subagents_leaving_time_to_stop_the_session() {
         400
     );
     assert_eq!(report.session_dir.as_deref(), Some("/stores/c1".as_ref()));
+    let review = review.expect("the reviews' cost");
+    assert_eq!((review.reviews, review.sent_back, review.steps), (2, 1, 7));
+    assert_eq!(review.usage.total_tokens, 520);
     let seen = requests(&client).await;
     assert_eq!(seen[0]["method"], "session/subagents/read");
     let timeout_ms = seen[0]["params"]["timeoutMs"].as_u64().unwrap();
@@ -187,7 +194,7 @@ async fn a_server_that_does_not_answer_costs_the_report_no_more_than_its_grace()
     let ends = started + Duration::from_millis(500);
 
     let results = stop_subagents(&client, "silent", "the run stopped", ends).await;
-    let subagents = read_subagents(&client, "silent", ends).await;
+    let (subagents, _) = read_subagents(&client, "silent", ends).await;
 
     assert!(results.is_empty());
     assert!(subagents.is_empty());

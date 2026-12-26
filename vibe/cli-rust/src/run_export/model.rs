@@ -163,6 +163,20 @@ pub struct SubagentReport {
     pub session_dir: Option<PathBuf>,
 }
 
+/// What the run's result reviews took. `usage`, `cost_usd` and `steps` are the
+/// reviewers' own, and the run's count none of them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RunResultReview {
+    pub reviews: u64,
+    pub sent_back: u64,
+    pub failed: u64,
+    pub remarks: u64,
+    pub restored_files: u64,
+    pub usage: RunUsage,
+    pub cost_usd: f64,
+    pub steps: u64,
+}
+
 /// The full export written to `export.json`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RunExport {
@@ -179,6 +193,9 @@ pub struct RunExport {
     /// Left out of the export when the session spawned none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagents: Option<Vec<RunSubagent>>,
+    /// Left out of the export when no turn was reviewed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_review: Option<RunResultReview>,
 }
 
 /// The report a headless run produces: the result plus the final response
@@ -189,6 +206,7 @@ pub struct RunReport {
     pub final_response: Option<String>,
     pub session_dir: Option<PathBuf>,
     pub subagents: Vec<SubagentReport>,
+    pub result_review: Option<RunResultReview>,
 }
 
 /// Why a Turn ended before the agent finished, read one way for every client.
