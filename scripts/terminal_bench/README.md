@@ -27,6 +27,9 @@ uv run python -m scripts.terminal_bench compare jobs/a jobs/b
 
 `--set` adds a line to Vibe's `config.toml`, to compare a version with itself,
 with and without a setting: `--set 'some_setting=true'`, `--set 'tools.bash.x=1'`.
+Without it, the model has the settings Vibe gives it, temperature included: only
+`--thinking` is written, and telemetry, updates and notifications are off. To
+measure another temperature: `--set 'models."<model>".temperature=0.5'`.
 Vibe itself checks the setting, through `strict_config`: the version under test
 refuses a setting it does not use, and the series stops at its first trial.
 Versions without `strict_config` ignore an unknown setting instead, so check its
@@ -79,6 +82,13 @@ Success counts from the first difference. Durations and tokens count from 5% on
 the median of the per-task differences, so that one long task does not decide;
 a total that says otherwise is pointed out. It also says when there are too few trials to conclude: under 30 per side, or when a
 difference this uneven across tasks is likely by chance.
+
+`compare` first lists the settings that differ between the configurations the two
+series ran with, defaults included. Only the setting you measure should be there.
+Secrets are hidden.
+
+`model_unavailable` marks a trial where Vibe did not find the model and ran its
+default one: it is not counted, and stops the series.
 
 `unknown` means that a figure is not known in full. That is often so for
 reasoning: Vibe only records it per call, in a journal whose older part it folds

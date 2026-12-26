@@ -161,6 +161,17 @@ def test_tells_the_agent_from_what_surrounds_it(
         assert trial.score is None
 
 
+def test_a_run_of_vibes_default_model_does_not_count(tmp_path: Path) -> None:
+    # What Vibe exports when the model it was given is not in its catalog.
+    export = {"outcome": "finished", "config": {"active_model": ""}}
+    _write_trial(tmp_path, export=export)
+
+    [trial] = read_trials(tmp_path)
+
+    assert (trial.status, trial.cause) == (Status.INFRASTRUCTURE, "model_unavailable")
+    assert trial.blocks_series
+
+
 def test_an_unreadable_result_is_an_infrastructure_failure(tmp_path: Path) -> None:
     trial_dir = tmp_path / "wal-recovery__abc"
     trial_dir.mkdir()
