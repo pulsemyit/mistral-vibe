@@ -1878,6 +1878,51 @@ fn output_limit_recovery_does_not_spend_the_last_iteration() {
     assert_eq!(completion["iteration"], 0);
 }
 
+fn repeated_passage_completion(action: &Value, text: &str) -> Value {
+    let mut completion = cut_off_completion(action, text);
+    completion["result"]["repeated_passage"] = json!(true);
+    completion
+}
+
+///
+/// *Prepare*: Output limit recovery allows one retry per turn.
+/// *Do*: Answer twice with completions the Runtime stopped for repeating the same passage.
+/// *Assert*: The first is discarded and retried with feedback that names the repetition, not the output limit; the second spends no more budget, so its text ends the turn with the `output_limit` stop reason.
+///
+#[test]
+fn output_limit_recovery_tells_the_model_it_repeated_itself() {
+    // Prepare
+    let turn_id = "turn-repeated-passage";
+    let mut runtime = SynchronousRuntime::new(output_limit_recovery_config(8, 1));
+    let first = runtime.start_turn(turn_id, "write the report");
+
+    // Do
+    let second =
+        runtime
+            .apply(
+                repeated_passage_completion(&first, "stopped"),
+                running(turn_id).dispatch(llm_call(1)).observe(
+                    agent_completion_candidate_discarded(turn_id, &first, "retry"),
+                ),
+            )
+            .only_action();
+
+    // Assert
+    runtime.assert_last_model_message_update(
+        &second,
+        "append",
+        &[model_user_text(
+            "Your previous response was discarded because it kept repeating the same passage word for word. Use what you already have. Choose one concrete next step, a tool call or your answer, and do not restart the analysis.",
+        )],
+    );
+    runtime.apply(
+        repeated_passage_completion(&second, "stopped"),
+        completed(turn_id, vec![json!({"type": "text", "text": "stopped"})])
+            .observe(cut_off_committed(turn_id, &second, "stopped"))
+            .observe(turn_completed_at_output_limit(turn_id, "stopped")),
+    );
+}
+
 const CUT_OFF_WRITE_ARGUMENTS: &str =
     r##"{"path": "report.md", "content": "# Report\n\nThe first sec"##;
 

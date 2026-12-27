@@ -308,13 +308,7 @@ async def execute_completion(
         or reasoning_watch is not None
         else None
     )
-    on_delta = (
-        emitter.observe
-        if emitter is not None
-        else reasoning_watch.observe
-        if reasoning_watch is not None
-        else None
-    )
+    on_delta = _delta_observer(emitter, reasoning_watch)
     malformed = MalformedToolCalls()
     succeeded = False
     # The credential the request carries; a refused one may be replaced once.
@@ -347,11 +341,10 @@ async def execute_completion(
         if isinstance(result, RustCompletionFailedEvent):
             return result
         succeeded = True
-    except CompactionReasoningLimitExceeded as stopped:
+    except (CompactionReasoningLimitExceeded, RepeatedReasoning) as stopped:
         succeeded = True
         return RustCompletionSucceededEvent(
-            action_id=action.action_id,
-            result=_reasoning_cut_off_result(stopped, messages, tools),
+            action_id=action.action_id, result=_stopped_result(stopped, messages, tools)
         )
     except Exception as exc:
         if isinstance(exc, ProviderRefusal) and emitter is not None:
@@ -418,6 +411,21 @@ async def _call_with_replay(
     await on_replay()
     sent.credential = replacement
     return await call(replacement)
+
+
+def _delta_observer(
+    emitter: _ProvisionalDeltaEmitter | None, reasoning_watch: _ReasoningWatch | None
+) -> Callable[[ProviderStreamDelta], Awaitable[None]] | None:
+    if emitter is None:
+        return None if reasoning_watch is None else reasoning_watch.observe
+    if reasoning_watch is None:
+        return emitter.observe
+
+    async def observe(delta: ProviderStreamDelta) -> None:
+        await emitter.observe(delta)
+        await reasoning_watch.observe(delta)
+
+    return observe
 
 
 async def _before_replay(
@@ -635,10 +643,13 @@ def _refusal_failure_event(
 def _reasoning_watch(
     action: RustLLMCallAction, config: LocalRuntimeAdapterConfig
 ) -> _ReasoningWatch | None:
-    """Watch an in-context compaction request's reasoning, if a limit is set.
+    """Watch an agent request's reasoning for repetition, if asked to, and an
+    in-context compaction request's for its length, if a limit is set.
 
     The standalone request is not watched: it already runs without reasoning.
     """
+    if action.purpose == "agent":
+        return _RepetitionWatch() if config.stop_repeated_reasoning else None
     limit_tokens = config.compaction_reasoning_limit_tokens
     if (
         action.purpose != "compaction"
@@ -646,7 +657,7 @@ def _reasoning_watch(
         or limit_tokens is None
     ):
         return None
-    return _ReasoningWatch(limit_tokens)
+    return _CompactionReasoningWatch(limit_tokens)
 
 
 class CompactionReasoningLimitExceeded(CompletionBudgetAccountingDeferred):
@@ -670,6 +681,17 @@ class CompactionReasoningLimitExceeded(CompletionBudgetAccountingDeferred):
         self.reasoning = reasoning
 
 
+def _stopped_result(
+    stopped: CompactionReasoningLimitExceeded | RepeatedReasoning,
+    messages: list[RustMessage],
+    tools: Sequence[RustToolDefinition],
+) -> RustCompletionResult:
+    if isinstance(stopped, CompactionReasoningLimitExceeded):
+        return _reasoning_cut_off_result(stopped, messages, tools)
+    logger.warning("%s", stopped)
+    return _repeated_reasoning_result(stopped, messages, tools)
+
+
 def _reasoning_cut_off_result(
     stopped: CompactionReasoningLimitExceeded,
     messages: list[RustMessage],
@@ -681,7 +703,6 @@ def _reasoning_cut_off_result(
     its finish reason. The provider sent no usage, so the usage is estimated
     from the request and the reasoning.
     """
-    input_tokens = _approximate_tokens(request_json_bytes(messages, tools))
     return RustCompletionResult(
         parts=[
             RustReasoningPart(
@@ -689,15 +710,145 @@ def _reasoning_cut_off_result(
             )
         ],
         finish_reason="length",
-        usage=RustTokenUsage(
-            input_tokens=input_tokens,
-            output_tokens=stopped.estimated_tokens,
-            total_tokens=input_tokens + stopped.estimated_tokens,
-        ),
+        usage=_estimated_usage(stopped.estimated_tokens, messages, tools),
+    )
+
+
+def _estimated_usage(
+    output_tokens: int, messages: list[RustMessage], tools: Sequence[RustToolDefinition]
+) -> RustTokenUsage:
+    input_tokens = _approximate_tokens(request_json_bytes(messages, tools))
+    return RustTokenUsage(
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        total_tokens=input_tokens + output_tokens,
+    )
+
+
+class RepeatedReasoning(CompletionBudgetAccountingDeferred):
+    """An agent request's reasoning kept repeating the same passage.
+
+    Raised from the stream observer, as ``CompactionReasoningLimitExceeded`` is.
+    """
+
+    def __init__(self, estimated_tokens: int) -> None:
+        super().__init__(
+            "Stopped a reply whose reasoning kept repeating the same passage, "
+            f"after about {estimated_tokens} tokens."
+        )
+        self.estimated_tokens = estimated_tokens
+
+
+REPEATED_REASONING_MESSAGE = (
+    "The model kept repeating the same passage word for word in its reasoning, "
+    "so its response was stopped."
+)
+
+
+def _repeated_reasoning_result(
+    stopped: RepeatedReasoning,
+    messages: list[RustMessage],
+    tools: Sequence[RustToolDefinition],
+) -> RustCompletionResult:
+    """The reply a request stopped for repeating itself is reported as.
+
+    Core discards it and asks for another one. Once the turn has no retry left,
+    Core ends the turn on it, so it holds a message for the user and none of the
+    repeated reasoning.
+    """
+    return RustCompletionResult(
+        parts=[RustTextContentBlock(text=REPEATED_REASONING_MESSAGE)],
+        finish_reason="length",
+        usage=_estimated_usage(stopped.estimated_tokens, messages, tools),
+        repeated_passage=True,
     )
 
 
 class _ReasoningWatch:
+    """Read a reply's reasoning as it streams, to stop a reply that goes wrong.
+
+    Only a reply that is still reasoning is read: once answer text or a tool
+    call arrives, what the model writes is kept. The chunk that starts the answer
+    is not read, even when it carries reasoning too.
+    """
+
+    def __init__(self) -> None:
+        self._answering = False
+
+    def restart(self) -> None:
+        self._answering = False
+
+    async def observe(self, delta: ProviderStreamDelta) -> None:
+        if self._answering:
+            return
+        if delta.text or delta.tool_call:
+            self._answering = True
+        elif delta.reasoning:
+            self._read(delta.reasoning)
+
+    def _read(self, reasoning: str) -> None:
+        raise NotImplementedError
+
+
+class _RepetitionWatch(_ReasoningWatch):
+    """Stop an agent request whose reasoning repeats the same passage word for word.
+
+    A model can fall into a loop and repeat a passage until the provider cuts it
+    off. The reasoning is in a loop when its last ``_PROBE_CHARS`` characters are
+    in the last ``_WINDOW_CHARS`` at least ``_MIN_COPIES`` times, over at least
+    ``_MIN_SPAN_CHARS``, at ``_CHECKS_IN_A_ROW`` checks in a row. The span leaves
+    alone a short run of equal lines, such as the rows of a table, and the checks
+    in a row leave alone one passage quoted several times between new text.
+
+    Answers and tool calls are not read: a data file can hold many equal lines.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._clear()
+
+    def restart(self) -> None:
+        super().restart()
+        self._clear()
+
+    def _clear(self) -> None:
+        self._bytes = 0
+        self._recent = ""
+        self._unchecked = ""
+        self._repeating_checks = 0
+
+    def _read(self, reasoning: str) -> None:
+        self._bytes += len(reasoning.encode())
+        text = self._unchecked + reasoning
+        # Checked every so many characters, not at every chunk, so the outcome
+        # does not depend on how the provider cuts the stream.
+        checked = len(text) - len(text) % _CHECK_EVERY_CHARS
+        for start in range(0, checked, _CHECK_EVERY_CHARS):
+            step = text[start : start + _CHECK_EVERY_CHARS]
+            self._recent = (self._recent + step)[-_WINDOW_CHARS:]
+            self._repeating_checks = (
+                self._repeating_checks + 1 if _ends_in_a_loop(self._recent) else 0
+            )
+            if self._repeating_checks >= _CHECKS_IN_A_ROW:
+                raise RepeatedReasoning(_approximate_tokens(self._bytes))
+        self._unchecked = text[checked:]
+
+
+_PROBE_CHARS = 400
+_WINDOW_CHARS = 60_000
+_MIN_COPIES = 6
+_MIN_SPAN_CHARS = 20_000
+_CHECK_EVERY_CHARS = 1_000
+_CHECKS_IN_A_ROW = 4
+
+
+def _ends_in_a_loop(recent: str) -> bool:
+    probe = recent[-_PROBE_CHARS:]
+    span = len(recent) - recent.find(probe)
+    return span >= _MIN_SPAN_CHARS and recent.count(probe) >= _MIN_COPIES
+
+
+class _CompactionReasoningWatch(_ReasoningWatch):
     """Stop an in-context compaction request that keeps reasoning.
 
     A summary needs little reasoning. A request that reasons for tens of
@@ -705,35 +856,26 @@ class _ReasoningWatch:
     rather than summarizing it, so it is abandoned early instead of running to
     the output cap. It stops on the delta that takes the count past the limit.
 
-    Only a reply that is still reasoning is stopped: once answer text or a tool
-    call arrives, what the model writes is kept whatever its reasoning cost, as
-    in the agents_sdk runtime. The chunk that starts the answer is not counted,
-    even when it carries reasoning too. Redacted reasoning carries no text, reasoning or
+    Once the answer starts, it is kept whatever its reasoning cost, as in the
+    agents_sdk runtime. Redacted reasoning carries no text, reasoning or
     tool call, so the watch never sees it: it stays on and the opaque bytes,
     which have no token meaning, are not counted.
     """
 
     def __init__(self, limit_tokens: int) -> None:
+        super().__init__()
         self._limit_tokens = limit_tokens
         self._reasoning: list[str] = []
         self._reasoning_bytes = 0
-        self._answering = False
 
     def restart(self) -> None:
+        super().restart()
         self._reasoning = []
         self._reasoning_bytes = 0
-        self._answering = False
 
-    async def observe(self, delta: ProviderStreamDelta) -> None:
-        if self._answering:
-            return
-        if delta.text or delta.tool_call:
-            # The answer has started: what this chunk reasons is not counted.
-            self._answering = True
-            return
-        if delta.reasoning:
-            self._reasoning.append(delta.reasoning)
-        self._reasoning_bytes += len(delta.reasoning.encode())
+    def _read(self, reasoning: str) -> None:
+        self._reasoning.append(reasoning)
+        self._reasoning_bytes += len(reasoning.encode())
         estimated_tokens = _approximate_tokens(self._reasoning_bytes)
         if estimated_tokens > self._limit_tokens:
             raise CompactionReasoningLimitExceeded(
@@ -1178,7 +1320,9 @@ def _failure_details(
 __all__ = [
     "CREDENTIAL_UNAVAILABLE_CODE",
     "INVALID_API_KEY_MESSAGE",
+    "REPEATED_REASONING_MESSAGE",
     "CompactionReasoningLimitExceeded",
+    "RepeatedReasoning",
     "credential_rejection",
     "execute_completion",
     "invalid_api_key_message",

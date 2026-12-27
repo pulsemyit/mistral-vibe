@@ -4,7 +4,9 @@
 //! call, accepting it ends the turn on a fragment; with one, the last call's
 //! arguments stop mid-value and fail to parse. When recovery is enabled, Core
 //! discards the completion, tool calls included, and asks the model to continue
-//! with a shorter response, up to a bounded number of times per turn.
+//! with a shorter response, up to a bounded number of times per turn. A
+//! completion the Runtime stopped for repeating the same passage is recovered
+//! the same way, within the same bound, with feedback that says so.
 
 use serde::{Deserialize, Serialize};
 
@@ -50,6 +52,7 @@ impl Settings {
 
 const CUT_OFF: &str =
     "Your previous response was discarded because it reached the output token limit";
+const REPEATED_PASSAGE: &str = "Your previous response was discarded because it kept repeating the same passage word for word.";
 const AFTER_REASONING: &str = "Use what you already have. Choose one concrete next step, a tool call or your answer, and do not restart the analysis.";
 const AFTER_TOOL_CALL: &str = "Split long content or edits into several smaller tool calls.";
 const AFTER_ANSWER: &str =
@@ -100,6 +103,14 @@ impl<'a> CutOffAt<'a> {
 /// what to do next for the place where the completion stopped.
 pub(crate) fn feedback(cut_off_at: CutOffAt<'_>, output_tokens: Option<u64>) -> Vec<ContentBlock> {
     vec![ContentBlock::text(feedback_text(cut_off_at, output_tokens))]
+}
+
+/// The user message that asks the model to try again after a response the
+/// Runtime stopped for repeating itself, which only happens in its reasoning.
+pub(crate) fn repeated_passage_feedback() -> Vec<ContentBlock> {
+    vec![ContentBlock::text(format!(
+        "{REPEATED_PASSAGE} {AFTER_REASONING}"
+    ))]
 }
 
 fn feedback_text(cut_off_at: CutOffAt<'_>, output_tokens: Option<u64>) -> String {

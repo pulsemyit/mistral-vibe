@@ -1916,6 +1916,15 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
             "the turn on the first cut-off answer. Unified harness only."
         ),
     )
+    stop_repeated_reasoning: Annotated[bool, WithReplaceMerge()] = Field(
+        default=False,
+        description=(
+            "Stop a reply whose reasoning keeps repeating the same long passage "
+            "word for word, discard it and ask for another one. These retries "
+            "count toward output_limit_retries. Answers and tool calls are not "
+            "watched. Unified harness only."
+        ),
+    )
     repeated_tool_failure_note: Annotated[bool, WithReplaceMerge()] = Field(
         default=False,
         description=(

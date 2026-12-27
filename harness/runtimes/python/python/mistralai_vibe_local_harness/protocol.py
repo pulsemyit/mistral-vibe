@@ -1114,6 +1114,9 @@ class RustCompletionResult(RustProtocolModel):
     finish_reason: RustCompletionFinishReason
     # Required: a provider reply without usage is a Provider failure.
     usage: RustTokenUsage
+    # The Runtime stopped the reply because it kept repeating the same passage.
+    # Its finish reason is ``length``, so output limit recovery applies to it.
+    repeated_passage: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class RustCandidateMessage(RustAssistantMessage):

@@ -206,10 +206,16 @@ pub(in crate::core::turn) fn resolve_completion(
 ) -> Result<CompletionTransition, CoreError> {
     match event {
         CompletionEvent::Succeeded { action_id, result } => {
+            let repeated_passage = result.repeated_passage;
             let mut candidate = parse_completion_result(result)?;
             if recovers_from_output_limit(&context.turn, &candidate) {
+                let feedback = if repeated_passage {
+                    output_limit_recovery::repeated_passage_feedback()
+                } else {
+                    output_limit_feedback(&candidate)
+                };
                 return Ok(CompletionTransition {
-                    resolution: output_limit_retry(&context, action_id, &candidate),
+                    resolution: output_limit_retry(&context, action_id, feedback),
                 });
             }
             if let Some(found) = recovers_from_text_tool_call(&context, &candidate) {
@@ -388,19 +394,23 @@ fn recovers_from_output_limit(turn: &CandidateTurn, candidate: &CompletionCandid
         && turn.has_iteration_for_retry()
 }
 
+fn output_limit_feedback(candidate: &CompletionCandidate) -> Vec<ContentBlock> {
+    let output_tokens = candidate.usage.as_ref().map(|usage| usage.output_tokens);
+    output_limit_recovery::feedback(
+        output_limit_recovery::CutOffAt::of(&candidate.message),
+        output_tokens,
+    )
+}
+
 fn output_limit_retry(
     context: &CandidateContext<'_>,
     action_id: String,
-    candidate: &CompletionCandidate,
+    feedback: Vec<ContentBlock>,
 ) -> CompletionResolution {
-    let output_tokens = candidate.usage.as_ref().map(|usage| usage.output_tokens);
     CompletionResolution::Retry {
         action_id,
         next_iteration: context.turn.iterations + 1,
-        feedback: StoredMessage::injected(Message::user(output_limit_recovery::feedback(
-            output_limit_recovery::CutOffAt::of(&candidate.message),
-            output_tokens,
-        ))),
+        feedback: StoredMessage::injected(Message::user(feedback)),
         budget: RetryBudget::OutputLimit,
     }
 }
@@ -636,6 +646,7 @@ mod tests {
             parts: vec![CompletionResultPart::Content(ContentBlock::text(text))],
             finish_reason: CompletionFinishReason::Stop,
             usage: test_usage(),
+            repeated_passage: false,
         }
     }
 

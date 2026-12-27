@@ -503,6 +503,7 @@ pub(crate) fn advance_llm(state: HarnessState, message: Message) -> Step {
                 parts,
                 finish_reason,
                 usage: test_usage(),
+                repeated_passage: false,
             },
         },
     )
@@ -527,6 +528,7 @@ pub(crate) fn advance_llm_retry(
                 ))],
                 finish_reason: CompletionFinishReason::Stop,
                 usage: test_usage(),
+                repeated_passage: false,
             },
         },
     )?
@@ -638,6 +640,7 @@ pub(crate) fn reply_with_input_tokens(state: HarnessState, input_tokens: u64) ->
                 parts: vec![CompletionResultPart::Content(ContentBlock::text("done"))],
                 finish_reason: CompletionFinishReason::Stop,
                 usage,
+                repeated_passage: false,
             },
         },
     )
