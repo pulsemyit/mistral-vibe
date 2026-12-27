@@ -104,6 +104,26 @@ def test_the_result_reviews_are_exported_only_when_there_were_some(
             },
             "cost_usd": 0.002,
             "steps": 7,
+            "records": [
+                {
+                    "failed": False,
+                    "sent": True,
+                    "defects": [],
+                    "downgraded": [
+                        {
+                            "requirement": "use three files",
+                            "source": None,
+                            "command": "ls",
+                            "observed": "1",
+                            "expected": "3",
+                            "reason": "quote_not_found",
+                        }
+                    ],
+                    "remarks": ["a remark"],
+                    "points": [{"quote": "q", "source": None, "point": "p"}],
+                    "unverified": [],
+                }
+            ],
         }
     }
     read = RunExport.model_validate(written)

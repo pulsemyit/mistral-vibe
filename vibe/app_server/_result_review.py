@@ -16,6 +16,11 @@ Anything less is a remark, told to the user and never to a Turn that would
 otherwise end. A review that fails, times out or cannot be read ends the Turn
 normally.
 
+With ``result_review_open_points``, the reviewer also lists what it could not
+prove: a passage that reads two ways, given data or a rule left unused, a case
+not covered. Those whose quote is found go to the agent once per Turn, for it
+to settle. Every review's texts are kept for the run's export.
+
 The reviewer has no file editing tool, but its shell can still write. The files
 the main agent wrote with its own tools are put back if a review altered them;
 other files it alters are not.
@@ -36,7 +41,7 @@ from pathlib import Path
 import re
 import stat
 import time
-from typing import Protocol
+from typing import Any, Protocol
 import weakref
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -81,6 +86,9 @@ from vibe.app_server.protocol import (
     CallbackResultParams,
     EmptyResponse,
     ModelConfigWriteParams,
+    ResultReviewDefect,
+    ResultReviewPoint,
+    ResultReviewRecord,
     ResultReviewRun,
     SessionDeleteParams,
     SessionKind,
@@ -125,10 +133,15 @@ _MAX_SCANNED_ENTRIES = 20_000
 _MAX_KEPT_FILE_BYTES = 5_000_000
 _MAX_DEFECTS = 5
 _MAX_REMARKS = 5
+_MAX_POINTS = 3
+# The latest reviews of a session whose texts are kept.
+_MAX_KEPT_REVIEWS = 20
 _MAX_FIELD_CHARS = 2_000
 _MAX_DOCUMENT_BYTES = 1_000_000
 # A shorter quote is found in many a document by chance.
 _MIN_DOCUMENT_QUOTE_CHARS = 15
+# A field of given data has a short name.
+_MIN_DATA_QUOTE_CHARS = 3
 # Caches, dependencies and build output a command writes on its own. Hidden
 # folders are skipped as well.
 _SKIPPED_FOLDERS = frozenset({
@@ -197,12 +210,39 @@ End with only this JSON object, and no other text:
 {"defects": [{"requirement": "...", "source": null, "command": "...", \
 "observed": "...", "expected": "..."}], "remarks": ["..."]}"""
 
+# Added to the instructions by ``result_review_open_points``.
+_OPEN_POINTS_INSTRUCTIONS = """
+
+Add to that object "open_points": what you could not prove either way but the \
+agent should settle, three at most. A point is a requirement that can be read in \
+two ways, given data or a rule that the result leaves unused, or a case that the \
+request implies and the result does not cover. A style preference, or something \
+that could only be done a little better, is not one. Each point holds a "quote" \
+copied word for word from the user's messages, with "source" null, or from a \
+document or a data file, with its path as "source" (for data, quote its name as \
+the file writes it), and a "point" that says in one sentence what is open. An \
+empty list is a normal outcome.
+"open_points": [{"quote": "...", "source": null, "point": "..."}]"""
+
 _SEND_BACK_INTRO = (
     "An independent reviewer, who was told only the user's messages and what"
     " Vibe saw change, reproduced the defects below. Check each one yourself. Fix"
     " those that are real. If one is wrong, do not change your work for it: show"
     " why with a command or the user's own words. Then give your complete final"
     " answer."
+)
+
+_POINTS = (
+    "None of them is a proven defect. For each one, read the passage again and"
+    " try the case if you can. Change your work only if the text or your trial"
+    " justifies it; otherwise keep it as it is and say in your final answer what"
+    " you assumed."
+)
+
+_POINTS_INTRO = (
+    "An independent reviewer, who was told only the user's messages and what"
+    f" Vibe saw change, raised the open points below. {_POINTS} Then give your"
+    " complete final answer."
 )
 
 
@@ -222,6 +262,14 @@ class ReportedDefect(_Report):
 class ReviewReport(_Report):
     defects: list[ReportedDefect]
     remarks: list[str] = Field(default_factory=list)
+    # Read one by one, and only when asked for: it never spoils the report.
+    open_points: Any = None
+
+
+class ReportedPoint(_Report):
+    quote: str
+    source: str | None = None
+    point: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,6 +284,8 @@ class ReviewSubject:
     settings: SessionSettings
     tools: tuple[str, ...]
     """The reviewer's tools: those of the main Session that do not edit."""
+    open_points: bool = False
+    """Whether the reviewer also lists open points for the agent."""
 
 
 class ReviewedSession(Protocol):
@@ -263,6 +313,11 @@ class ReviewerHost(Protocol):
 class _Verdict:
     defects: tuple[ReportedDefect, ...] = ()
     remarks: tuple[str, ...] = ()
+    downgraded: tuple[ResultReviewDefect, ...] = ()
+    """The reported defects that lack their proof."""
+    points: tuple[ResultReviewPoint, ...] = ()
+    unverified: tuple[ResultReviewPoint, ...] = ()
+    """The open points whose quote was not found."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -284,13 +339,38 @@ class _Documents:
         quote = _plain(defect.requirement)
         if not defect.source or len(quote) < _MIN_DOCUMENT_QUOTE_CHARS:
             return None
+        found = self._read(defect.source)
+        return found[0] if found and quote in _plain(found[1]) else None
+
+    def holder_of(self, point: ReportedPoint) -> str | None:
+        """The path of the document or data file that holds the point's quote.
+
+        As for a defect, it did not change during the Turn and the agent did not
+        write it. Given data need not be named: a file of the project will do.
+        """
+        quote = _plain(point.quote)
+        if not point.source or len(quote) < _MIN_DATA_QUOTE_CHARS:
+            return None
+        found = self._read(point.source, in_project=True)
+        if found is None:
+            return None
+        word = rf"(?<!\w){re.escape(quote)}(?!\w)"
+        return found[0] if re.search(word, _plain(found[1])) else None
+
+    def _read(self, source: str, *, in_project: bool = False) -> tuple[str, str] | None:
+        """The path and text of ``source``, None when it may not be quoted.
+
+        The user's messages must point to it, unless ``in_project`` also takes
+        a file of the project.
+        """
         try:
-            path = Path(
-                os.path.normpath(self.cwd / Path(defect.source.strip()).expanduser())
-            )
+            path = Path(os.path.normpath(self.cwd / Path(source.strip()).expanduser()))
             document = path.resolve(strict=True)
+            scope = self._scope(path)
+            if scope is None and in_project and path.is_relative_to(self.cwd):
+                scope = self.cwd
             if (
-                (scope := self._scope(path)) is None
+                scope is None
                 or not document.is_relative_to(scope.resolve())
                 or document in {written.resolve() for written in self.written}
             ):
@@ -298,7 +378,7 @@ class _Documents:
             text = _read_document(document, self.unchanged_since)
         except (OSError, RuntimeError, ValueError):
             return None
-        return str(path) if text is not None and quote in _plain(text) else None
+        return None if text is None else (str(path), text)
 
     def _scope(self, path: Path) -> Path | None:
         """The folder ``path`` may not lead out of through a link, None when the
@@ -346,6 +426,9 @@ class _TurnState:
     # Those of ``files`` the agent wrote with its own tools.
     written: dict[Path, None] = field(default_factory=dict)
     wrote_elsewhere: bool = False
+    points_sent: bool = False
+    # The files as they were when open points alone sent the work back.
+    kept: dict[Path, _KeptFile] = field(default_factory=dict)
 
 
 _SESSIONS: weakref.WeakValueDictionary[str, ResultReview] = (
@@ -407,12 +490,14 @@ class ResultReview:
             files |= dict.fromkeys(
                 await asyncio.to_thread(_files_changed_since, subject.cwd, since)
             )
-        if not files and not wrote_elsewhere:
+        if not wrote_elsewhere and await asyncio.to_thread(
+            _are_unchanged, tuple(files), self._turn.kept
+        ):
             return
         self._turn.wrote_elsewhere |= wrote_elsewhere
         self._turn.files |= files
         self._turn.written |= written
-        verdict = await self._review(
+        reviewed = await self._review(
             subject,
             _brief(
                 subject.messages, tuple(self._turn.files), self._turn.wrote_elsewhere
@@ -420,23 +505,37 @@ class ResultReview:
             tuple(self._turn.written),
         )
         self._turn.reviewed_until = time.time()
-        if verdict is None:
+        if reviewed is None:
             return
-        if verdict.defects and await self._session.extend_turn(
-            turn_id, _send_back_note(verdict)
+        verdict, record = reviewed
+        points = () if self._turn.points_sent else verdict.points
+        kept: dict[Path, _KeptFile] = {}
+        if points and not verdict.defects:
+            kept = await asyncio.to_thread(_keep_files, tuple(self._turn.files))
+        if (verdict.defects or points) and await self._session.extend_turn(
+            turn_id, _send_back_note(verdict, points)
         ):
+            record.sent = True
             self._turn.send_backs += 1
+            self._turn.points_sent |= bool(points)
+            self._turn.kept = kept
             self._run.sent_back += 1
             context.keep_answer()
-        elif verdict.remarks:
+            # A note with no defect leaves the remarks out.
+            if verdict.defects:
+                return
+            points = ()
+        # What the agent was never given, the user is told.
+        remarks = [*verdict.remarks, *map(_point_line, points)]
+        if remarks:
             self._session.tell_user(
                 "Result review remarks:\n"
-                + "\n".join(f"- {remark}" for remark in verdict.remarks)
+                + "\n".join(f"- {remark}" for remark in remarks)
             )
 
     async def _review(
         self, subject: ReviewSubject, brief: str, written: Sequence[Path]
-    ) -> _Verdict | None:
+    ) -> tuple[_Verdict, ResultReviewRecord] | None:
         self._session.tell_user("Reviewing the result before finishing")
         self._run.reviews += 1
         kept = await asyncio.to_thread(_keep_files, written)
@@ -450,7 +549,12 @@ class ResultReview:
                 frozenset(written),
             )
             verdict = await asyncio.to_thread(
-                _verdict, answer, subject.messages, commands, documents
+                _verdict,
+                answer,
+                subject.messages,
+                commands,
+                documents,
+                open_points=subject.open_points,
             )
         except Exception as exc:
             logger.warning("The result review did not complete", exc_info=exc)
@@ -466,9 +570,21 @@ class ResultReview:
             )
         if verdict is None:
             self._run.failed += 1
-        else:
-            self._run.remarks += len(verdict.remarks)
-        return verdict
+            self._keep_record(ResultReviewRecord(failed=True))
+            return None
+        self._run.remarks += len(verdict.remarks)
+        record = ResultReviewRecord(
+            defects=[_recorded(defect) for defect in verdict.defects],
+            downgraded=list(verdict.downgraded),
+            remarks=list(verdict.remarks),
+            points=list(verdict.points),
+            unverified=list(verdict.unverified),
+        )
+        self._keep_record(record)
+        return verdict, record
+
+    def _keep_record(self, record: ResultReviewRecord) -> None:
+        self._run.records = [*self._run.records, record][-_MAX_KEPT_REVIEWS:]
 
     async def _ask_reviewer(
         self, subject: ReviewSubject, brief: str
@@ -480,7 +596,8 @@ class ResultReview:
                     cwd=str(subject.cwd),
                     agent=subject.settings.agent,
                     approval_policy=subject.settings.approval_policy,
-                    system_prompt=REVIEWER_INSTRUCTIONS,
+                    system_prompt=REVIEWER_INSTRUCTIONS
+                    + (_OPEN_POINTS_INSTRUCTIONS if subject.open_points else ""),
                     enabled_tools=list(subject.tools),
                     max_turns=MAX_REVIEWER_MODEL_CALLS,
                     headless=True,
@@ -759,27 +876,94 @@ def _verdict(
     messages: Sequence[str],
     commands: Sequence[str],
     documents: _Documents | None = None,
+    *,
+    open_points: bool = False,
 ) -> _Verdict:
-    """The report with every defect that lacks its proof turned into a remark."""
+    """The report with every defect that lacks its proof turned into a remark,
+    and every open point whose quote is not found too.
+    """
     report = parse_report(answer)
     request = _plain("\n".join(messages))
     defects: list[ReportedDefect] = []
+    downgraded: list[ResultReviewDefect] = []
     remarks = [remark.strip() for remark in report.remarks if remark.strip()]
     for defect in report.defects:
         requirement = _plain(defect.requirement)
         stated = bool(requirement) and requirement in request
         source = documents.source_of(defect) if documents and not stated else None
-        if (stated or source) and _is_reproduced(defect, commands):
+        reason = (
+            _missing_proof(defect, commands) if stated or source else "quote_not_found"
+        )
+        if reason is None:
             defects.append(defect.model_copy(update={"source": source}))
         else:
+            downgraded.append(_recorded(defect, reason))
             remarks.append(
                 f"Not reproduced: {defect.requirement}"
                 f" (expected {defect.expected}, saw {defect.observed})"
             )
+    points: list[ResultReviewPoint] = []
+    unverified: list[ResultReviewPoint] = []
+    for reported in _reported_points(report) if open_points else []:
+        quote = _plain(reported.quote)
+        stated = bool(quote) and quote in request
+        source = documents.holder_of(reported) if documents and not stated else None
+        point = ResultReviewPoint(
+            quote=_short(reported.quote),
+            source=_short(source or "") or None,
+            point=_short(reported.point),
+        )
+        if stated or source:
+            points.append(point)
+        else:
+            claimed = _short(reported.source or "") or None
+            unverified.append(point.model_copy(update={"source": claimed}))
+            remarks.append(f"Not verified: {point.point} (quoted {point.quote})")
     return _Verdict(
         tuple(defects[:_MAX_DEFECTS]),
         tuple(_short(remark) for remark in remarks[:_MAX_REMARKS]),
+        tuple(downgraded[:_MAX_DEFECTS]),
+        tuple(points[:_MAX_POINTS]),
+        tuple(unverified[:_MAX_POINTS]),
     )
+
+
+def _missing_proof(defect: ReportedDefect, commands: Sequence[str]) -> str | None:
+    """Why ``defect``, whose requirement is stated, is not reproduced."""
+    command = " ".join(defect.command.split())
+    if not command or not any(command in " ".join(ran.split()) for ran in commands):
+        return "command_not_run"
+    observed, expected = _plain(defect.observed), _plain(defect.expected)
+    return None if expected and observed != expected else "no_difference"
+
+
+def _reported_points(report: ReviewReport) -> list[ReportedPoint]:
+    """The open points of ``report`` that have the expected shape."""
+    points: list[ReportedPoint] = []
+    for item in report.open_points if isinstance(report.open_points, list) else []:
+        try:
+            point = ReportedPoint.model_validate(item)
+        except ValidationError:
+            continue
+        if point.point.strip():
+            points.append(point)
+    return points
+
+
+def _recorded(defect: ReportedDefect, reason: str | None = None) -> ResultReviewDefect:
+    return ResultReviewDefect(
+        requirement=_short(defect.requirement),
+        source=_short(defect.source or "") or None,
+        command=_short(defect.command),
+        observed=_short(defect.observed),
+        expected=_short(defect.expected),
+        reason=reason,
+    )
+
+
+def _point_line(point: ResultReviewPoint) -> str:
+    written = f" in {point.source}" if point.source else ""
+    return f"{point.point} (quoted{written}: {point.quote})"
 
 
 def _short(text: str) -> str:
@@ -789,7 +973,11 @@ def _short(text: str) -> str:
     return f"{text[:_MAX_FIELD_CHARS]} […]"
 
 
-def _send_back_note(verdict: _Verdict) -> str:
+def _send_back_note(verdict: _Verdict, points: Sequence[ResultReviewPoint]) -> str:
+    """What the agent is told: the defects, then the open points."""
+    listed = "\n".join(f"- {_point_line(point)}" for point in points)
+    if not verdict.defects:
+        return f"<{VIBE_WARNING_TAG}>{_POINTS_INTRO}\n\n{listed}</{VIBE_WARNING_TAG}>"
     defects = "\n\n".join(
         f"Defect {number}\n"
         f"Requirement: {_short(defect.requirement)}\n"
@@ -799,9 +987,10 @@ def _send_back_note(verdict: _Verdict) -> str:
         f"Expected: {_short(defect.expected)}"
         for number, defect in enumerate(verdict.defects, start=1)
     )
+    opened = f"\n\nOpen points. {_POINTS}\n{listed}" if points else ""
     remarks = "".join(f"\n- {remark}" for remark in verdict.remarks)
     return (
-        f"<{VIBE_WARNING_TAG}>{_SEND_BACK_INTRO}\n\n{defects}"
+        f"<{VIBE_WARNING_TAG}>{_SEND_BACK_INTRO}\n\n{defects}{opened}"
         + (f"\n\nRemarks, for information only:{remarks}" if remarks else "")
         + f"</{VIBE_WARNING_TAG}>"
     )
@@ -859,6 +1048,12 @@ def _keep_files(paths: Sequence[Path]) -> dict[Path, _KeptFile]:
         except OSError:
             continue
     return kept
+
+
+def _are_unchanged(paths: Sequence[Path], kept: dict[Path, _KeptFile]) -> bool:
+    """Whether each of ``paths`` is still as ``kept`` has it, none being one too."""
+    now = _keep_files(paths)
+    return all(path in now and now[path] == kept.get(path) for path in paths)
 
 
 def _restore_files(kept: dict[Path, _KeptFile]) -> list[Path]:

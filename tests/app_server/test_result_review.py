@@ -33,6 +33,7 @@ from vibe.app_server._result_review import (
     MAX_SEND_BACKS,
     REVIEWER_INSTRUCTIONS,
     ReportedDefect,
+    ReportedPoint,
     _Documents,
     _files_changed_since,
     _keep_files,
@@ -219,12 +220,14 @@ async def _run_turn(
     max_turns: int | None = None,
     before_close: Callable[[], Awaitable[object]] | None = None,
     request: str = _REQUEST,
+    open_points: bool = False,
 ) -> _Run:
     work = tmp_path / "work"
     work.mkdir(exist_ok=True)
     monkeypatch.setenv("VIBE_ENABLE_RESULT_REVIEW", str(enabled).lower())
     # Both on: the reminder must stay silent.
     monkeypatch.setenv("VIBE_ENABLE_VERIFICATION_REMINDER", "true")
+    monkeypatch.setenv("VIBE_RESULT_REVIEW_OPEN_POINTS", str(open_points).lower())
     monkeypatch.setattr(_local_actions, "execute_completion", model)
     options = SessionOptions(cwd=str(work), auto_approve=True, max_turns=max_turns)
     async with _session(tmp_path, services, options) as (host, harness):
@@ -637,11 +640,236 @@ async def test_no_review(
     assert run.read.result_review is None
 
 
+_POINT = {"quote": "Write the total", "point": "Which total is meant is open."}
+_INVENTED = {"quote": "sum of all files", "point": "An invented passage."}
+
+
+def _answer(*points: object, remarks: Sequence[str] = ()) -> str:
+    return json.dumps({
+        "defects": [],
+        "remarks": list(remarks),
+        "open_points": list(points),
+    })
+
+
+@pytest.mark.asyncio
+async def test_open_points_are_neither_asked_nor_read_when_off(
+    tmp_path: Path, process_services: ProcessServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = _Model(
+        [_write("out.txt", "1.23"), "done"], [_answer(_POINT, remarks=["a remark"])]
+    )
+
+    run = await _run_turn(tmp_path, process_services, monkeypatch, model)
+
+    assert run.answers == ["done"]
+    assert "Add to that object" not in model.reviewer_saw[0]
+    assert "Result review remarks:\n- a remark" in run.warnings
+    review = run.read.result_review
+    assert review is not None
+    assert (review.reviews, review.sent_back, review.remarks) == (1, 0, 1)
+    [record] = review.records
+    assert (record.points, record.unverified, record.sent) == ([], [], False)
+
+
+@pytest.mark.asyncio
+async def test_an_open_point_goes_to_the_agent_once_and_it_may_keep_its_work(
+    tmp_path: Path, process_services: ProcessServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = _Model(
+        [
+            _write("out.txt", "1.23\n"),
+            "done",
+            # The same content again: nothing changed.
+            _bash("echo 1.23 > out.txt"),
+            "kept: the total of the one file",
+        ],
+        [_answer(_POINT, remarks=["a remark"])],
+    )
+
+    run = await _run_turn(
+        tmp_path, process_services, monkeypatch, model, open_points=True
+    )
+
+    assert run.answers == ["done", "kept: the total of the one file"]
+    assert "Add to that object" in model.reviewer_saw[0]
+    note = model.agent_saw[2][-1]
+    assert "Which total is meant is open." in note
+    assert "Write the total" in note
+    assert "keep it as it is" in note
+    assert "a remark" not in note
+    assert "Result review remarks:\n- a remark" in run.warnings
+    review = run.read.result_review
+    assert review is not None
+    assert (review.reviews, review.sent_back, review.remarks) == (1, 1, 1)
+    [record] = review.records
+    assert record.sent
+    assert [point.point for point in record.points] == [_POINT["point"]]
+
+
+@pytest.mark.asyncio
+async def test_an_invented_quote_is_only_a_remark(
+    tmp_path: Path, process_services: ProcessServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = _Model([_write("out.txt", "1.23"), "done"], [_answer(_INVENTED)])
+
+    run = await _run_turn(
+        tmp_path, process_services, monkeypatch, model, open_points=True
+    )
+
+    assert run.answers == ["done"]
+    assert any("Not verified" in warning for warning in run.warnings)
+    review = run.read.result_review
+    assert review is not None
+    assert (review.sent_back, review.remarks) == (0, 1)
+    [record] = review.records
+    assert record.points == []
+    assert [point.quote for point in record.unverified] == [_INVENTED["quote"]]
+
+
+@pytest.mark.asyncio
+async def test_defects_and_open_points_share_a_note_and_points_are_not_resent(
+    tmp_path: Path, process_services: ProcessServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = json.loads(_report()) | {"open_points": [_POINT]}
+    model = _Model(
+        [_write("out.txt", "1.23456"), "done", _write("out.txt", "1.23"), "fixed"],
+        [_bash(_CHECK), json.dumps(first), _answer(_POINT)],
+    )
+
+    run = await _run_turn(
+        tmp_path, process_services, monkeypatch, model, open_points=True
+    )
+
+    assert run.answers == ["done", "fixed"]
+    note = model.agent_saw[2][-1]
+    assert "Expected: 1.23" in note
+    assert "Which total is meant is open." in note
+    review = run.read.result_review
+    assert review is not None
+    assert (review.reviews, review.sent_back) == (2, 1)
+    assert [record.sent for record in review.records] == [True, False]
+    # Already given to the agent, the point is not repeated to the user.
+    assert not any("Which total is meant" in warning for warning in run.warnings)
+
+
+@pytest.mark.asyncio
+async def test_each_review_keeps_its_texts_for_the_export(
+    tmp_path: Path, process_services: ProcessServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    defect = json.loads(_report())["defects"][0]
+    report = {
+        "defects": [
+            defect,
+            defect | {"requirement": "use three files"},
+            defect | {"command": "cat other.txt"},
+            defect | {"observed": "1.23"},
+        ],
+        "remarks": ["a", "b", "c", "d", "e"],
+    }
+    model = _Model(
+        [_write("out.txt", "1.23456"), "done", "unchanged"],
+        [_bash(_CHECK), json.dumps(report)],
+    )
+
+    run = await _run_turn(tmp_path, process_services, monkeypatch, model)
+
+    review = run.read.result_review
+    assert review is not None
+    assert (review.reviews, review.sent_back, review.remarks) == (1, 1, 5)
+    [record] = review.records
+    assert record.sent
+    assert [found.requirement for found in record.defects] == [defect["requirement"]]
+    # Kept although the reviewer's own remarks leave them no room.
+    assert [found.reason for found in record.downgraded] == [
+        "quote_not_found",
+        "command_not_run",
+        "no_difference",
+    ]
+    assert record.remarks == ["a", "b", "c", "d", "e"]
+
+
+@pytest.mark.asyncio
+async def test_only_the_latest_reviews_keep_their_texts(
+    tmp_path: Path, process_services: ProcessServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_result_review, "_MAX_KEPT_REVIEWS", 1)
+    model = _Model(
+        [_write("out.txt", "1.23456"), "done", _write("out.txt", "1.23"), "fixed"],
+        [_bash(_CHECK), _report(), _CLEAN],
+    )
+
+    run = await _run_turn(tmp_path, process_services, monkeypatch, model)
+
+    review = run.read.result_review
+    assert review is not None
+    assert review.reviews == 2
+    [record] = review.records
+    assert not record.sent
+
+
+def test_open_points_keep_the_size_limits() -> None:
+    long = "x" * 3_000
+    point = {"quote": "round", "point": long}
+    malformed = [{"quote": "round"}, "text", {"quote": "round", "point": " "}]
+
+    verdict = _verdict(
+        _answer(*malformed, *[point] * 5), ["Round it."], [], open_points=True
+    )
+
+    assert len(verdict.points) == 3
+    assert len(verdict.points[0].point) < 2_100
+    assert verdict.remarks == ()
+    spoiled = json.dumps({"defects": [], "open_points": "none"})
+    assert _verdict(spoiled, ["x"], [], open_points=True).points == ()
+
+
+@pytest.mark.parametrize(
+    ("quote", "source", "found"),
+    [
+        ("rate", "data/totals.csv", True),
+        ("RATE", "data/totals.csv", True),
+        ("rat", "data/totals.csv", False),
+        ("discount", "data/totals.csv", False),
+        ("rate", "data/none.csv", False),
+        ("rate", "../outside.csv", False),
+        ("rate", None, False),
+    ],
+)
+def test_given_data_is_quoted_from_a_file_of_the_project(
+    tmp_path: Path, quote: str, source: str | None, found: bool
+) -> None:
+    data = tmp_path / "work" / "data" / "totals.csv"
+    data.parent.mkdir(parents=True)
+    data.write_text("total,rate\n1,2\n")
+    (tmp_path / "outside.csv").write_text("rate\n")
+    time.sleep(0.05)
+    documents = _Documents("Sum it.", tmp_path / "work", time.time(), frozenset())
+    point = ReportedPoint(quote=quote, source=source, point="Unused.")
+
+    assert documents.holder_of(point) == (str(data) if found else None)
+
+
+def test_data_the_agent_wrote_is_not_given(tmp_path: Path) -> None:
+    data = tmp_path / "work" / "totals.csv"
+    data.parent.mkdir()
+    data.write_text("total,rate\n")
+    time.sleep(0.05)
+    documents = _Documents("Sum it.", data.parent, time.time(), frozenset({data}))
+    point = ReportedPoint(quote="rate", source="totals.csv", point="Unused.")
+
+    assert documents.holder_of(point) is None
+
+
 @pytest.mark.asyncio
 async def test_strict_config_accepts_the_setting(tmp_path: Path) -> None:
     assert not VibeConfigSchema.model_fields["enable_result_review"].default
     path = tmp_path / "config.toml"
-    path.write_text("strict_config = true\nenable_result_review = true\n")
+    assert not VibeConfigSchema.model_fields["result_review_open_points"].default
+    path.write_text(
+        "strict_config = true\nenable_result_review = true\n"
+        "result_review_open_points = true\n"
+    )
 
     user = UserConfigLayer(path=path)
     orchestrator = await ConfigOrchestrator[VibeConfigSchema].create(
@@ -649,6 +877,10 @@ async def test_strict_config_accepts_the_setting(tmp_path: Path) -> None:
     )
 
     assert orchestrator.config.enable_result_review
+    assert orchestrator.config.result_review_open_points
+    root = Path(_result_review.__file__).parents[1]
+    skill = root / "plugins/builtins/vibe/skills/vibe/SKILL.md"
+    assert "\nresult_review_open_points = false" in skill.read_text(encoding="utf-8")
 
 
 def test_a_defect_needs_a_quoted_requirement_a_run_command_and_a_difference() -> None:

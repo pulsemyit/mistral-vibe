@@ -1402,6 +1402,14 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
             " replaces enable_verification_reminder. Read when a session opens."
         ),
     )
+    result_review_open_points: Annotated[bool, WithReplaceMerge()] = Field(
+        default=False,
+        description=(
+            "With enable_result_review, have the reviewer also list up to three"
+            " open points that quote your request, a document or given data, and"
+            " hand them to the agent once per turn, for it to check and settle."
+        ),
+    )
     protect_running_services: Annotated[bool, WithReplaceMerge()] = Field(
         default=False,
         description=(

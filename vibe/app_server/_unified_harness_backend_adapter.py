@@ -15273,6 +15273,7 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             cwd=self._cwd_path(),
             settings=replace(self.settings(), model=self._session_model().alias),
             tools=tools,
+            open_points=config.result_review_open_points,
         )
 
     async def _user_messages(self) -> list[str]:

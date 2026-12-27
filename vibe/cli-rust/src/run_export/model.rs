@@ -175,6 +175,9 @@ pub struct RunResultReview {
     pub usage: RunUsage,
     pub cost_usd: f64,
     pub steps: u64,
+    /// What the latest reviews said, as the app server sends it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub records: Vec<serde_json::Value>,
 }
 
 /// The full export written to `export.json`.
