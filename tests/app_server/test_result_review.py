@@ -221,6 +221,7 @@ async def _run_turn(
     before_close: Callable[[], Awaitable[object]] | None = None,
     request: str = _REQUEST,
     open_points: bool = False,
+    settle: bool = False,
 ) -> _Run:
     work = tmp_path / "work"
     work.mkdir(exist_ok=True)
@@ -228,6 +229,7 @@ async def _run_turn(
     # Both on: the reminder must stay silent.
     monkeypatch.setenv("VIBE_ENABLE_VERIFICATION_REMINDER", "true")
     monkeypatch.setenv("VIBE_RESULT_REVIEW_OPEN_POINTS", str(open_points).lower())
+    monkeypatch.setenv("VIBE_SETTLE_OPEN_CHOICES", str(settle).lower())
     monkeypatch.setattr(_local_actions, "execute_completion", model)
     options = SessionOptions(cwd=str(work), auto_approve=True, max_turns=max_turns)
     async with _session(tmp_path, services, options) as (host, harness):
@@ -731,6 +733,38 @@ async def test_the_work_is_sent_back_twice_at_most(
     review = run.read.result_review
     assert review is not None
     assert (review.reviews, review.sent_back) == (2, 2)
+
+
+@pytest.mark.asyncio
+async def test_open_choices_are_settled_before_the_review(
+    tmp_path: Path, process_services: ProcessServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = _Model(
+        [
+            _write("total.py", "print(1.23)"),
+            "done",
+            _write("out.txt", "1.23"),
+            "settled",
+            _bash(_CHECK),
+            "it is right",
+        ],
+        [_bash(_CHECK), _report()],
+    )
+
+    run = await _run_turn(tmp_path, process_services, monkeypatch, model, settle=True)
+
+    assert run.turn.status == "completed", run.turn.error
+    assert run.answers == ["done", "settled", "it is right"]
+    review = run.read.result_review
+    assert review is not None
+    assert (review.reviews, review.sent_back) == (1, 1)
+    # The reviewer read the settled work, and gave its report without a note.
+    assert len(model.reviewer_saw) == 2
+    assert "work/total.py" in model.reviewer_saw[0]
+    assert "work/out.txt" in model.reviewer_saw[0]
+    notes = [str(seen).count("go back once over") for seen in model.agent_saw]
+    assert notes == [0, 0, 1, 1, 1, 1]
+    assert "no command has run since" not in str(model.agent_saw)
 
 
 @pytest.mark.asyncio

@@ -522,6 +522,7 @@ from vibe.app_server._result_review import (
     ResultReview,
     ReviewerHost,
     ReviewSubject,
+    is_reviewer,
 )
 from vibe.app_server._review import ReviewRequestHandler
 from vibe.app_server._root_session import rebind_history_with_checkpoint
@@ -860,7 +861,7 @@ from vibe.app_server._unified_subscriptions import (
 )
 from vibe.app_server._utility_call_context import UtilityCallContext
 from vibe.app_server._utils import iso_from_time_ms, now_ms, optional_time_ms
-from vibe.app_server._verification_reminder import register_session
+from vibe.app_server._verification_reminder import Reminders, register_session
 from vibe.app_server._vibe_annotations import USER_DISPLAY_CONTENT
 from vibe.app_server._vision import SessionImageDescriber
 from vibe.app_server._voice_controller import VoiceController
@@ -15166,7 +15167,7 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             persistent=self._persists_to_disk,
         )
         if self.runtime_host.runtime_type != "target":
-            register_session(session.session_id, self._remind_verification)
+            register_session(session.session_id, self._remind)
             register_clock(session.session_id, self._tell_elapsed_time)
         self._result_review: ResultReview | None = None
         # Goal notes sent into a running turn go one at a time, in the order
@@ -15215,28 +15216,28 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             return
         self._session.publish_notice(message)
 
-    async def _remind_verification(self, turn_id: str, note: str) -> bool:
-        """Extend the running turn ``turn_id`` with ``note``, a hidden reminder.
+    async def _remind(self, turn_id: str, due: Reminders) -> Reminders:
+        """Extend the running turn ``turn_id`` with a hidden note of ``due``.
 
-        A goal's turns take none: the goal checks its own work.
+        Returns the reminders sent. A goal's turns take none: the goal checks its
+        own work. Nor do a reviewer's: it has a report to give, in few calls.
         """
+        config = self._context.config_orchestrator.config
+        wanted = Reminders(
+            # A review checks more than this reminder asks for: never both.
+            verification=due.verification
+            and config.enable_verification_reminder
+            and not config.enable_result_review,
+            open_choices=due.open_choices and config.settle_open_choices,
+        )
         if (
-            self._closed
-            or not self._context.config_orchestrator.config.enable_verification_reminder
-            or self._session.active_turn_id != turn_id
+            not wanted
             or self._goal.bound(turn_id)
+            or is_reviewer(self.session_id)
+            or not await self.extend_turn(turn_id, wanted.note)
         ):
-            return False
-        try:
-            await harness_call(
-                self._commands.steer_context(
-                    self.session_id, turn_id, note, extend_turn=True
-                )
-            )
-        except SessionBackendError as exc:
-            logger.warning("Failed to send the verification reminder", exc_info=exc)
-            return False
-        return True
+            return Reminders()
+        return wanted
 
     async def _tell_elapsed_time(self, turn_id: str, elapsed: str) -> str | None:
         """Give the running turn ``turn_id`` a hidden note of the time; its text."""

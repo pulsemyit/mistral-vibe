@@ -1,4 +1,4 @@
-"""The builtin reminder to verify what a Turn changed."""
+"""The builtin reminders to verify a Turn's changes and settle its open choices."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -13,10 +14,11 @@ import pytest
 from mistralai_vibe_local_harness.protocol import (
     RustCompletionFailedEvent,
     RustCompletionResultToolCallPart,
+    RustPostToolCallHookInput,
     RustProtocolError,
     RustTextContentBlock,
 )
-from mistralai_vibe_local_harness.vibe import _local_actions
+from mistralai_vibe_local_harness.vibe import HookContext, _local_actions
 from tests.app_server import _session_api_harness
 from tests.app_server._session_api_harness import (
     api_adapter,
@@ -24,10 +26,18 @@ from tests.app_server._session_api_harness import (
     model_answer,
     until,
 )
+from vibe.app_server import _verification_reminder
 from vibe.app_server._process_services import ProcessServices
 from vibe.app_server._runtime import HarnessProcess
 from vibe.app_server._session_commands import DirectCommands
-from vibe.app_server._verification_reminder import is_documentation
+from vibe.app_server._verification_reminder import (
+    VERIFICATION_ANSWER_HOOK_BINDING_ID,
+    VERIFICATION_TOOL_HOOK_BINDING_ID,
+    Reminders,
+    is_documentation,
+    register_session,
+    verification_hook_handlers,
+)
 from vibe.app_server.events import TurnCompleted
 from vibe.app_server.models import PublicMessageEntry, PublicTurn, TextContentBlock
 from vibe.app_server.protocol import (
@@ -37,8 +47,12 @@ from vibe.app_server.protocol import (
     TurnStartParams,
 )
 from vibe.core.config.harness_files import HarnessFilesManager
+from vibe.core.config.layers.user import UserConfigLayer
+from vibe.core.config.orchestrator import ConfigOrchestrator
+from vibe.core.config.vibe_schema import VibeConfigSchema
 
 _NOTE = "no command has run since the last modification"
+_SETTLE = "go back once over the choices you made"
 
 pytestmark = pytest.mark.timeout(60)
 
@@ -125,16 +139,27 @@ async def _run_turn(
     model: _Model,
     *,
     enabled: bool = True,
+    settle: bool | None = None,
     max_turns: int | None = None,
+    max_tokens: int | None = None,
+    max_price: float | None = None,
 ) -> _Run:
     monkeypatch.setenv("VIBE_ENABLE_VERIFICATION_REMINDER", str(enabled).lower())
+    if settle is not None:
+        monkeypatch.setenv("VIBE_SETTLE_OPEN_CHOICES", str(settle).lower())
     monkeypatch.setattr(_local_actions, "execute_completion", model)
     # The host as the app server builds it, with the builtin hooks registered.
     process = HarnessProcess(HarnessFilesManager(sources=()), services=process_services)
     monkeypatch.setattr(
         _session_api_harness, "create_harness_host", process._local_harness_host
     )
-    options = SessionOptions(cwd=str(tmp_path), auto_approve=True, max_turns=max_turns)
+    options = SessionOptions(
+        cwd=str(tmp_path),
+        auto_approve=True,
+        max_turns=max_turns,
+        max_session_tokens=max_tokens,
+        max_price=max_price,
+    )
     async with (
         api_adapter(
             tmp_path, process_services=process_services, options=options
@@ -176,6 +201,7 @@ async def test_an_unverified_change_is_reminded_once(
     assert len(model.seen) == 4, model.seen[-1][-2000:]
     assert _NOTE not in model.seen[1]
     assert _NOTE in model.seen[2]
+    assert _SETTLE not in model.seen[-1]
     assert run.answers == ["done", "still unverified"]
 
 
@@ -296,3 +322,193 @@ async def test_the_last_turn_of_a_reminder_keeps_the_first_answer(
 )
 def test_is_documentation(path: str, documentation: bool) -> None:
     assert is_documentation(path) is documentation
+
+
+def _settle_counts(model: _Model) -> list[int]:
+    """How many notes on open choices each request carried."""
+    return [messages.count(_SETTLE) for messages in model.seen]
+
+
+_WORK = [
+    pytest.param(_write("a.py"), id="file"),
+    pytest.param(_write("report.md"), id="document"),
+    pytest.param(_bash("true"), id="command"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("work", _WORK)
+async def test_open_choices_are_settled_once_after_work(
+    tmp_path: Path,
+    process_services: ProcessServices,
+    monkeypatch: pytest.MonkeyPatch,
+    work: tuple[str, dict[str, str]],
+) -> None:
+    model = _Model([work, "done", _write("b.py"), "complete answer"])
+
+    run = await _run_turn(
+        tmp_path, process_services, monkeypatch, model, enabled=False, settle=True
+    )
+
+    assert run.turn.status == "completed", run.turn.error
+    assert _settle_counts(model) == [0, 0, 1, 1]
+    assert not model.reminded
+    assert "Then give your complete final answer again" in model.seen[2]
+    assert run.answers == ["done", "complete answer"]
+    # What was sent stays as it was: only new messages follow it.
+    for sent, following in zip(model.seen, model.seen[1:], strict=False):
+        assert following.startswith(sent[:-1])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("settle", [None, False])
+@pytest.mark.parametrize("work", _WORK)
+async def test_open_choices_are_left_alone_when_off(
+    tmp_path: Path,
+    process_services: ProcessServices,
+    monkeypatch: pytest.MonkeyPatch,
+    work: tuple[str, dict[str, str]],
+    settle: bool | None,
+) -> None:
+    model = _Model([work, "done"])
+
+    run = await _run_turn(
+        tmp_path, process_services, monkeypatch, model, enabled=False, settle=settle
+    )
+
+    assert _settle_counts(model) == [0, 0]
+    assert run.answers == ["done"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("script", "limits"),
+    [
+        pytest.param(["my assumption is X"], {}, id="question"),
+        pytest.param([_program(), "done"], {}, id="no-command"),
+        pytest.param([_write("a.py"), "done"], {"max_turns": 4}, id="few-turns-left"),
+        pytest.param([_write("a.py"), "done"], {"max_tokens": 10**6}, id="tokens"),
+        pytest.param([_write("a.py"), "done"], {"max_price": 100.0}, id="price"),
+    ],
+)
+async def test_no_open_choices_note(
+    tmp_path: Path,
+    process_services: ProcessServices,
+    monkeypatch: pytest.MonkeyPatch,
+    script: list[Any],
+    limits: dict[str, Any],
+) -> None:
+    model = _Model(script)
+
+    run = await _run_turn(
+        tmp_path,
+        process_services,
+        monkeypatch,
+        model,
+        enabled=False,
+        settle=True,
+        **limits,
+    )
+
+    assert _settle_counts(model) == [0] * len(script)
+    assert run.answers == [script[-1]]
+
+
+@pytest.mark.asyncio
+async def test_two_reminders_due_together_share_a_note(
+    tmp_path: Path, process_services: ProcessServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = _Model([_write("a.py"), "done", "complete answer"])
+
+    run = await _run_turn(tmp_path, process_services, monkeypatch, model, settle=True)
+
+    assert _settle_counts(model) == [0, 0, 1]
+    assert _NOTE in model.seen[2]
+    assert model.seen[2].count("Then give your complete final answer") == 1
+    assert run.answers == ["done", "complete answer"]
+
+
+@pytest.mark.asyncio
+async def test_a_change_made_to_settle_a_choice_is_still_to_verify(
+    tmp_path: Path, process_services: ProcessServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = _Model([_bash("true"), "done", _write("a.py"), "fixed", "complete answer"])
+
+    run = await _run_turn(tmp_path, process_services, monkeypatch, model, settle=True)
+
+    assert _settle_counts(model) == [0, 0, 1, 1, 1]
+    assert [_NOTE in messages for messages in model.seen] == [False] * 4 + [True]
+    assert run.answers == ["done", "fixed", "complete answer"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_call_after_the_open_choices_note_keeps_the_answer(
+    tmp_path: Path, process_services: ProcessServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = _Model([_bash("true"), "done", None])
+
+    run = await _run_turn(
+        tmp_path, process_services, monkeypatch, model, enabled=False, settle=True
+    )
+
+    assert run.turn.status == "completed"
+    assert run.answers == ["done", "done"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("root", [True, False])
+async def test_only_a_root_session_is_reminded(root: bool) -> None:
+    sent: list[Reminders] = []
+
+    class Session:
+        async def remind(self, _turn_id: str, due: Reminders) -> Reminders:
+            sent.append(due)
+            return due
+
+    session = Session()
+    register_session("root", session.remind)
+    handlers = verification_hook_handlers()
+    context = HookContext(
+        config=cast(Any, SimpleNamespace(completion_budget=None)),
+        messages=(),
+        session_id="root" if root else "child",
+        parent_session_id=None if root else "root",
+        turn_id="turn",
+        keep_answer=lambda: None,
+    )
+    call = RustPostToolCallHookInput.model_validate({
+        "tool_call": {
+            "action_id": "action",
+            "call_id": "call",
+            "call": {
+                "type": "runtime_builtin",
+                "name": "file_system.bash",
+                "arguments": {"command": "true"},
+            },
+        },
+        "tool_result": {"type": "success", "content": []},
+    })
+    record = cast(Any, handlers.post_tool_call[VERIFICATION_TOOL_HOOK_BINDING_ID])
+    review = cast(Any, handlers.post_agent_turn[VERIFICATION_ANSWER_HOOK_BINDING_ID])
+
+    await record(call, context)
+    await review(cast(Any, None), context)
+
+    assert sent == ([Reminders(open_choices=True)] if root else [])
+
+
+@pytest.mark.asyncio
+async def test_strict_config_accepts_the_open_choices_setting(tmp_path: Path) -> None:
+    assert not VibeConfigSchema.model_fields["settle_open_choices"].default
+    path = tmp_path / "config.toml"
+    path.write_text("strict_config = true\nsettle_open_choices = true\n")
+
+    user = UserConfigLayer(path=path)
+    orchestrator = await ConfigOrchestrator[VibeConfigSchema].create(
+        schema=VibeConfigSchema, layers=[user], default_layer_resolver=lambda: user
+    )
+
+    assert orchestrator.config.settle_open_choices
+    root = Path(_verification_reminder.__file__).parents[1]
+    skill = root / "plugins/builtins/vibe/skills/vibe/SKILL.md"
+    assert "\nsettle_open_choices = false" in skill.read_text(encoding="utf-8")

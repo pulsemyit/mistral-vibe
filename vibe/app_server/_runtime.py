@@ -3921,11 +3921,14 @@ class HarnessProcess:
             )
             hooks = merge_client_hooks(hooks, session_client_hooks)
             hooks = merge_agents_md_hook(hooks)
-            # A review checks more than the reminder asks for: never both.
+            # The reminders run first: a review then reads the final work. It checks
+            # more than the verification reminder asks for: never both.
+            if config.settle_open_choices or (
+                config.enable_verification_reminder and not config.enable_result_review
+            ):
+                hooks = merge_verification_hooks(hooks)
             if config.enable_result_review:
                 hooks = merge_result_review_hooks(hooks)
-            elif config.enable_verification_reminder:
-                hooks = merge_verification_hooks(hooks)
             if config.show_elapsed_time:
                 hooks = merge_elapsed_time_hooks(hooks)
             scoped_post_agent_hooks, main_post_agent_hooks = _post_agent_hook_counts(

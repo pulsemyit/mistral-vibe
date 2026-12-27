@@ -76,6 +76,7 @@ from vibe.app_server._session_backend_port import (
     SessionLifecycleResult,
 )
 from vibe.app_server._session_spawn import SessionSettings
+from vibe.app_server._verification_reminder import is_continued
 from vibe.app_server.events import (
     CallbackRequested,
     HistoryEntryAdded,
@@ -488,6 +489,10 @@ _SESSIONS: weakref.WeakValueDictionary[str, ResultReview] = (
     weakref.WeakValueDictionary()
 )
 _REVIEWERS: dict[str, _Reviewer] = {}
+
+
+def is_reviewer(session_id: str) -> bool:
+    return session_id in _REVIEWERS
 
 
 class ResultReview:
@@ -1244,7 +1249,12 @@ def result_review_hook_handlers() -> HookHandlers:
         _hook_input: RustCompletionHookInput, context: HookContext
     ) -> RustPostAgentTurnHookResult:
         session = _SESSIONS.get(context.session_id)
-        if session is not None and context.session_id not in _REVIEWERS:
+        # An answer that a reminder follows is not the final one: the review waits.
+        if (
+            session is not None
+            and not is_reviewer(context.session_id)
+            and not is_continued(context)
+        ):
             try:
                 await session.review_answer(context)
             except Exception as exc:
@@ -1312,6 +1322,7 @@ __all__ = [
     "ReviewSubject",
     "ReviewedSession",
     "ReviewerHost",
+    "is_reviewer",
     "merge_result_review_hooks",
     "parse_report",
     "result_review_hook_handlers",

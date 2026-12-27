@@ -1,18 +1,25 @@
-"""Builtin hooks that remind the model once to verify what it changed.
+"""Builtin hooks that remind the model, once each, of two things before it finishes.
 
-A ``post_tool_call`` hook records, per Turn, whether a file that is not
-documentation was modified after the last shell command. When the model then
-gives its final answer, a ``post_agent_turn`` hook asks the Session to add one
-model-only note to the Turn: the Core keeps the answer and the Turn goes on.
-The decision rests on the Turn's tool calls only, never on the words of the
-answer or of the user.
+- ``enable_verification_reminder``: verify what it changed. Due when a file that
+  is not documentation was modified after the last shell command.
+- ``settle_open_choices``: settle, from the text of the request, the choices that
+  could go two ways. Due when the Turn modified a file or ran a command.
+
+A ``post_tool_call`` hook records these facts per Turn. When the model then gives
+its final answer, a ``post_agent_turn`` hook asks the Session to add one model-only
+note to the Turn, which holds every reminder due: the Core keeps the answer and the
+Turn goes on. The decision rests on the Turn's tool calls only, never on the words
+of the answer or of the user.
+
+With ``enable_result_review``, the hook runs before the review, which skips an
+answer that a note follows and so reads the final work.
 
 Only ``file_system.write_file`` and ``file_system.edit`` count as
 modifications, and only ``file_system.bash`` as a command: a file a command or
 a subagent changes is not seen.
 
 The handlers are Host-global, like the AGENTS.md builtin, and a Session binds
-them when ``enable_verification_reminder`` is on as its context is built.
+them when one of the settings is on as its context is built.
 """
 
 from __future__ import annotations
@@ -65,19 +72,59 @@ _DOCUMENTATION_SUFFIXES = frozenset({
 # Build inputs that carry a documentation suffix.
 _CODE_NAME_PREFIXES = ("cmakelists", "constraints", "requirements")
 
-REMINDER = (
-    f"<{VIBE_WARNING_TAG}>Files were modified in this turn and no command has run"
+_VERIFICATION = (
+    "Files were modified in this turn and no command has run"
     " since the last modification. Before you finish, either run the check that"
     " fits the change (tests, type check, build, linter) and report what it"
     " actually printed, or say plainly what you did not verify. If the user asked"
     " you not to run tests or commands, do not run them: only say what is"
-    f" unverified. Then give your complete final answer.</{VIBE_WARNING_TAG}>"
+    " unverified."
 )
 
-# Sends the note into the running Turn; False when this Session takes none.
-type Remind = Callable[[str, str], Awaitable[bool]]
+_OPEN_CHOICES = (
+    "Before you finish, go back once over the choices you made in this turn:"
+    " passages of the request, or of a document it points to, that can be read in"
+    " two ways; points your answer flags as uncertain; given data or rules you left"
+    " unused. For each one, read the source again and look for the exact words that"
+    " settle it. Change your work, and check it again, only if those words say"
+    " something else than what you did. Otherwise keep the work as it is and state"
+    " the assumption. Do not add anything that was not asked for. If there is no"
+    " such choice, change nothing."
+)
+
+
+@dataclass(frozen=True, slots=True)
+class Reminders:
+    """The reminders due after an answer, or those a note held."""
+
+    verification: bool = False
+    open_choices: bool = False
+
+    def __bool__(self) -> bool:
+        return self.verification or self.open_choices
+
+    @property
+    def note(self) -> str:
+        parts: list[str] = []
+        ending = "Then give your complete final answer."
+        if self.open_choices:
+            parts.append(_OPEN_CHOICES)
+            ending = (
+                "Then give your complete final answer again: it replaces the"
+                " previous one."
+            )
+        if self.verification:
+            parts.append(_VERIFICATION)
+        text = "\n\n".join(parts)
+        return f"<{VIBE_WARNING_TAG}>{text} {ending}</{VIBE_WARNING_TAG}>"
+
+
+# Sends the reminders this Session takes into the running Turn, and returns them.
+type Remind = Callable[[str, Reminders], Awaitable[Reminders]]
 
 _SESSIONS: dict[str, weakref.WeakMethod[Remind]] = {}
+# The Turn of each Session whose latest answer a note follows.
+_CONTINUED: dict[str, str] = {}
 
 
 def register_session(session_id: str, remind: Remind) -> None:
@@ -90,6 +137,12 @@ def register_session(session_id: str, remind: Remind) -> None:
 def _forget_session(session_id: str, ref: weakref.WeakMethod[Remind]) -> None:
     if _SESSIONS.get(session_id) is ref:
         del _SESSIONS[session_id]
+        _CONTINUED.pop(session_id, None)
+
+
+def is_continued(context: HookContext) -> bool:
+    """Whether a note follows the answer ``context`` belongs to."""
+    return _CONTINUED.get(context.session_id) == (context.turn_id or "")
 
 
 def is_documentation(path: str) -> bool:
@@ -103,7 +156,16 @@ def is_documentation(path: str) -> bool:
 class _TurnFacts:
     turn_id: str
     unverified: bool = False
-    reminded: bool = False
+    worked: bool = False
+    sent_verification: bool = False
+    sent_open_choices: bool = False
+
+    @property
+    def due(self) -> Reminders:
+        return Reminders(
+            verification=self.unverified and not self.sent_verification,
+            open_choices=self.worked and not self.sent_open_choices,
+        )
 
 
 def _affordable(context: HookContext) -> bool:
@@ -135,13 +197,17 @@ def verification_hook_handlers() -> HookHandlers:
         call = hook_input.tool_call.call
         if isinstance(call, RustRuntimeBuiltinToolCall):
             if call.name == _BASH_TOOL_NAME:
-                turn_facts(context).unverified = False
+                turn = turn_facts(context)
+                turn.unverified = False
+                turn.worked = True
             elif (argument := _WRITE_TOOL_PATH_ARGUMENTS.get(call.name)) and (
                 isinstance(hook_input.tool_result, RustToolSuccessResult)
             ):
+                turn = turn_facts(context)
+                turn.worked = True
                 path = call.arguments.get(argument)
                 if isinstance(path, str) and not is_documentation(path.strip()):
-                    turn_facts(context).unverified = True
+                    turn.unverified = True
         return RustPostToolCallHookResult(
             output=RustPostToolCallOutput(tool_result=hook_input.tool_result)
         )
@@ -149,18 +215,21 @@ def verification_hook_handlers() -> HookHandlers:
     async def review(
         hook_input: RustCompletionHookInput, context: HookContext
     ) -> RustPostAgentTurnHookResult:
+        _CONTINUED.pop(context.session_id, None)
         current = turn_facts(context)
         ref = _SESSIONS.get(context.session_id)
         remind = None if ref is None else ref()
         if (
-            current.unverified
-            and not current.reminded
+            current.due
             and remind is not None
             and context.keep_answer is not None
             and _affordable(context)
         ):
-            current.reminded = True
-            if await remind(current.turn_id, REMINDER):
+            sent = await remind(current.turn_id, current.due)
+            current.sent_verification |= sent.verification
+            current.sent_open_choices |= sent.open_choices
+            if sent:
+                _CONTINUED[context.session_id] = current.turn_id
                 context.keep_answer()
         return RustPostAgentTurnHookResult(
             output=RustCompletionHookAccept(acceptance=RustAcceptCandidate())
@@ -195,9 +264,10 @@ def merge_verification_hooks(hooks: CompiledHooks) -> CompiledHooks:
 
 
 __all__ = [
-    "REMINDER",
     "VERIFICATION_ANSWER_HOOK_BINDING_ID",
     "VERIFICATION_TOOL_HOOK_BINDING_ID",
+    "Reminders",
+    "is_continued",
     "is_documentation",
     "merge_verification_hooks",
     "register_session",
