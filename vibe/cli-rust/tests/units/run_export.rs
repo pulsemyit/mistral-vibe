@@ -152,6 +152,7 @@ fn run_export_serialization_matches_export_contract() {
             },
             cost_usd: 0.002,
             steps: 7,
+            records: vec![serde_json::json!({"sent": true, "remarks": ["a remark"]})],
         }),
     };
     let json = serde_json::to_value(&export).unwrap();
@@ -161,6 +162,10 @@ fn run_export_serialization_matches_export_contract() {
     assert_eq!(json["schema_version"], 1);
     assert_eq!(json["vibe_version"], "2.25.8");
     assert_eq!(json["result_review"]["sent_back"], 1);
+    assert_eq!(
+        json["result_review"]["records"][0]["remarks"][0],
+        "a remark"
+    );
     assert_eq!(json["result_review"]["usage"]["total_tokens"], 520);
     assert_eq!(json["exit_code"], 3);
     assert_eq!(json["journal_dir"], Value::Null);

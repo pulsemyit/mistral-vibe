@@ -66,6 +66,7 @@ fn fake_server_scripts_subagents() {
                     "reviews": 2, "sentBack": 1, "failed": 0, "remarks": 1, "restoredFiles": 0,
                     "usage": {"inputTokens": 500, "outputTokens": 20, "cachedInputTokens": 100, "totalTokens": 520},
                     "costUsd": 0.002, "steps": 7,
+                    "records": [{"sent": true, "remarks": ["a remark"]}],
                 }}),
             ),
             _ => reply(id, Value::Null),
@@ -181,6 +182,7 @@ async fn the_report_reads_the_subagents_leaving_time_to_stop_the_session() {
     let review = review.expect("the reviews' cost");
     assert_eq!((review.reviews, review.sent_back, review.steps), (2, 1, 7));
     assert_eq!(review.usage.total_tokens, 520);
+    assert_eq!(review.records[0]["remarks"][0], "a remark");
     let seen = requests(&client).await;
     assert_eq!(seen[0]["method"], "session/subagents/read");
     let timeout_ms = seen[0]["params"]["timeoutMs"].as_u64().unwrap();

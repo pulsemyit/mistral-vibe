@@ -1236,6 +1236,41 @@ class SubagentRun(ProtocolModel):
     steps: int | None = None
 
 
+class ResultReviewDefect(ProtocolModel):
+    """A defect a reviewer reported.
+
+    ``reason`` says why one is not held as reproduced: ``quote_not_found``,
+    ``command_not_run`` or ``no_difference``.
+    """
+
+    requirement: str
+    source: str | None = None
+    command: str
+    observed: str
+    expected: str
+    reason: str | None = None
+
+
+class ResultReviewPoint(ProtocolModel):
+    """Something a reviewer could not prove either way, with what it quotes."""
+
+    quote: str
+    source: str | None = None
+    point: str
+
+
+class ResultReviewRecord(ProtocolModel):
+    """What one result review said. ``sent`` when it made the agent work again."""
+
+    failed: bool = False
+    sent: bool = False
+    defects: list[ResultReviewDefect] = Field(default_factory=list)
+    downgraded: list[ResultReviewDefect] = Field(default_factory=list)
+    remarks: list[str] = Field(default_factory=list)
+    points: list[ResultReviewPoint] = Field(default_factory=list)
+    unverified: list[ResultReviewPoint] = Field(default_factory=list)
+
+
 class ResultReviewRun(ProtocolModel):
     """What the result reviews of a session took, since it was opened.
 
@@ -1244,6 +1279,7 @@ class ResultReviewRun(ProtocolModel):
     answer. ``remarks`` counts what was only reported, ``restoredFiles`` the
     files put back after a review altered them. ``usage``, ``costUsd`` and
     ``steps`` are the reviewers' own: the session's count none of them.
+    ``records`` holds what the latest reviews said, oldest first.
     """
 
     reviews: int = 0
@@ -1254,6 +1290,7 @@ class ResultReviewRun(ProtocolModel):
     usage: SubagentUsage = Field(default_factory=SubagentUsage)
     cost_usd: float = 0.0
     steps: int = 0
+    records: list[ResultReviewRecord] = Field(default_factory=list)
 
 
 class SessionSubagentsReadResponse(ProtocolModel):

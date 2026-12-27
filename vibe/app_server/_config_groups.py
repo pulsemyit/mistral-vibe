@@ -81,6 +81,7 @@ SETTING_GROUPS: tuple[tuple[str, str, frozenset[str]], ...] = (
             "max_goal_token_budget",
             "enable_verification_reminder",
             "enable_result_review",
+            "result_review_open_points",
             "protect_running_services",
             "follow_written_rules",
         }),

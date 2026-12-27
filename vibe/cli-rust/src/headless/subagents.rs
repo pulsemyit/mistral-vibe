@@ -173,6 +173,7 @@ fn result_review_report(run: ResultReviewRun) -> RunResultReview {
         usage: run_usage(run.usage),
         cost_usd: run.cost_usd,
         steps: run.steps,
+        records: run.records,
     }
 }
 

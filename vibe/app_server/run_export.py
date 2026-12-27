@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, computed_field
 
 from vibe.app_server._config_introspect import redact_config
 from vibe.app_server.models import TurnStop
+from vibe.app_server.protocol import ResultReviewRecord
 from vibe.core.session.session_index import METADATA_FILENAME
 from vibe.observability.logging import logger
 from vibe.utils.io import ATOMIC_WRITE_TEMP
@@ -231,7 +232,8 @@ class RunResultReview(BaseModel):
 
     ``sent_back`` counts the reviews that made the agent work again, ``failed``
     those that broke off. ``usage``, ``cost_usd`` and ``steps`` are the
-    reviewers' own; the run's count none of them.
+    reviewers' own; the run's count none of them. ``records`` holds what the
+    latest reviews said.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -244,6 +246,9 @@ class RunResultReview(BaseModel):
     usage: RunUsage
     cost_usd: float
     steps: int
+    records: list[ResultReviewRecord] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
 
 
 class RunExport(RunResult):

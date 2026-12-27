@@ -79,6 +79,8 @@ pub struct ResultReviewRun {
     pub usage: SubagentUsage,
     pub cost_usd: f64,
     pub steps: u64,
+    /// Passed on to the export as sent: their keys are single words.
+    pub records: Vec<serde_json::Value>,
 }
 
 /// `session/subagents/read` result, in spawn order.
