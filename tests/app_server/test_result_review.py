@@ -222,6 +222,7 @@ async def _run_turn(
     request: str = _REQUEST,
     open_points: bool = False,
     settle: bool = False,
+    neighbours: bool = False,
 ) -> _Run:
     work = tmp_path / "work"
     work.mkdir(exist_ok=True)
@@ -230,6 +231,7 @@ async def _run_turn(
     monkeypatch.setenv("VIBE_ENABLE_VERIFICATION_REMINDER", "true")
     monkeypatch.setenv("VIBE_RESULT_REVIEW_OPEN_POINTS", str(open_points).lower())
     monkeypatch.setenv("VIBE_SETTLE_OPEN_CHOICES", str(settle).lower())
+    monkeypatch.setenv("VIBE_TRY_NEIGHBOURING_CASES", str(neighbours).lower())
     monkeypatch.setattr(_local_actions, "execute_completion", model)
     options = SessionOptions(cwd=str(work), auto_approve=True, max_turns=max_turns)
     async with _session(tmp_path, services, options) as (host, harness):
@@ -736,8 +738,19 @@ async def test_the_work_is_sent_back_twice_at_most(
 
 
 @pytest.mark.asyncio
-async def test_open_choices_are_settled_before_the_review(
-    tmp_path: Path, process_services: ProcessServices, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("setting", "text"),
+    [
+        ("settle", "go back once over"),
+        ("neighbours", "reach this cause in another way"),
+    ],
+)
+async def test_a_note_is_answered_before_the_review(
+    tmp_path: Path,
+    process_services: ProcessServices,
+    monkeypatch: pytest.MonkeyPatch,
+    setting: str,
+    text: str,
 ) -> None:
     model = _Model(
         [
@@ -751,7 +764,14 @@ async def test_open_choices_are_settled_before_the_review(
         [_bash(_CHECK), _report()],
     )
 
-    run = await _run_turn(tmp_path, process_services, monkeypatch, model, settle=True)
+    run = await _run_turn(
+        tmp_path,
+        process_services,
+        monkeypatch,
+        model,
+        settle=setting == "settle",
+        neighbours=setting == "neighbours",
+    )
 
     assert run.turn.status == "completed", run.turn.error
     assert run.answers == ["done", "settled", "it is right"]
@@ -762,7 +782,7 @@ async def test_open_choices_are_settled_before_the_review(
     assert len(model.reviewer_saw) == 2
     assert "work/total.py" in model.reviewer_saw[0]
     assert "work/out.txt" in model.reviewer_saw[0]
-    notes = [str(seen).count("go back once over") for seen in model.agent_saw]
+    notes = [str(seen).count(text) for seen in model.agent_saw]
     assert notes == [0, 0, 1, 1, 1, 1]
     assert "no command has run since" not in str(model.agent_saw)
 

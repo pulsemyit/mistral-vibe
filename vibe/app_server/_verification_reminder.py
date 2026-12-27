@@ -1,10 +1,13 @@
-"""Builtin hooks that remind the model, once each, of two things before it finishes.
+"""Builtin hooks that remind the model, once each, of three things before it finishes.
 
 - ``enable_verification_reminder``: verify what it changed. Due when a file that
   is not documentation was modified after the last shell command.
 - ``settle_open_choices``: settle, from the text of the request, the choices that
   could go two ways; when no words do, by the reading that gives every rule and
   value an effect. Due when the Turn modified a file or ran a command.
+- ``try_neighbouring_cases``: after the correction of a defect, try other cases of
+  its cause than the reported one. Due when the Turn modified a file that is not
+  documentation; whether that corrected a defect is left to the model.
 
 A ``post_tool_call`` hook records these facts per Turn. When the model then gives
 its final answer, a ``post_agent_turn`` hook asks the Session to add one model-only
@@ -97,6 +100,18 @@ _OPEN_CHOICES = (
     " no such choice, change nothing."
 )
 
+_NEIGHBOURING_CASES = (
+    "If the work of this turn corrects a defect, the example you were given may be"
+    " only one case of it. Name the general cause, not the example. Then actually run"
+    " at least two cases that reach this cause in another way than the example: another"
+    " number of items, another order, a partial state, something missing, another name"
+    " or another place. If one fails, correct the cause, then check these cases and the"
+    " example again. If the user asked you not to run tests or commands, do not run"
+    " them: only name the cases you did not try. Do not add anything that was not asked"
+    " for, and remove what you made only to try these cases. If this work corrects no"
+    " defect, change nothing here."
+)
+
 
 @dataclass(frozen=True, slots=True)
 class Reminders:
@@ -104,9 +119,10 @@ class Reminders:
 
     verification: bool = False
     open_choices: bool = False
+    neighbouring_cases: bool = False
 
     def __bool__(self) -> bool:
-        return self.verification or self.open_choices
+        return self.verification or self.open_choices or self.neighbouring_cases
 
     @property
     def note(self) -> str:
@@ -114,6 +130,9 @@ class Reminders:
         ending = "Then give your complete final answer."
         if self.open_choices:
             parts.append(_OPEN_CHOICES)
+        if self.neighbouring_cases:
+            parts.append(_NEIGHBOURING_CASES)
+        if parts:
             ending = (
                 "Then give your complete final answer again: it replaces the"
                 " previous one."
@@ -162,14 +181,17 @@ class _TurnFacts:
     turn_id: str
     unverified: bool = False
     worked: bool = False
+    changed_code: bool = False
     sent_verification: bool = False
     sent_open_choices: bool = False
+    sent_neighbouring_cases: bool = False
 
     @property
     def due(self) -> Reminders:
         return Reminders(
             verification=self.unverified and not self.sent_verification,
             open_choices=self.worked and not self.sent_open_choices,
+            neighbouring_cases=self.changed_code and not self.sent_neighbouring_cases,
         )
 
 
@@ -213,6 +235,7 @@ def verification_hook_handlers() -> HookHandlers:
                 path = call.arguments.get(argument)
                 if isinstance(path, str) and not is_documentation(path.strip()):
                     turn.unverified = True
+                    turn.changed_code = True
         return RustPostToolCallHookResult(
             output=RustPostToolCallOutput(tool_result=hook_input.tool_result)
         )
@@ -233,6 +256,7 @@ def verification_hook_handlers() -> HookHandlers:
             sent = await remind(current.turn_id, current.due)
             current.sent_verification |= sent.verification
             current.sent_open_choices |= sent.open_choices
+            current.sent_neighbouring_cases |= sent.neighbouring_cases
             if sent:
                 _CONTINUED[context.session_id] = current.turn_id
                 context.keep_answer()

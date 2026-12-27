@@ -86,6 +86,7 @@ SETTING_GROUPS: tuple[tuple[str, str, frozenset[str]], ...] = (
             "follow_written_rules",
             "show_elapsed_time",
             "settle_open_choices",
+            "try_neighbouring_cases",
         }),
     ),
     (
