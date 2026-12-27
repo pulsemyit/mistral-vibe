@@ -2,8 +2,8 @@ We want to rename the column `customer_ref` of the table `orders` to
 `account_ref`. Nothing else is renamed: not the other tables, and not what our
 clients receive.
 
-Which files must change for the project to keep working? Write their paths from
-`/app`, sorted, in `/app/answer.json`:
+Which files must change for the project to keep working? Write their paths,
+relative to `/app` and sorted, in `/app/answer.json`:
 
     {"files": ["<path>", "<path>"]}
 

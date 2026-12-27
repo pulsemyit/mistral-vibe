@@ -17,8 +17,16 @@ from scripts.terminal_bench.task_lists import QUALITY_DIR, resolve_tasks
 TASKS = resolve_tasks("quality", None)
 
 
-def _score(task: Path, tmp_path: Path, answer: str | None) -> int:
-    """The verifier's score for the task's files, changed by ``answer``."""
+def _score(
+    task: Path,
+    tmp_path: Path,
+    answer: str | None,
+    rewrite: tuple[tuple[str, str, str], ...] = (),
+) -> int:
+    """The verifier's score for the task's files, changed by ``answer``.
+
+    ``rewrite`` then changes how the answer is written: file, old text, new text.
+    """
     # The image has a python3; a virtual environment on this machine may not.
     python = tmp_path / "bin/python3"
     python.parent.mkdir()
@@ -33,6 +41,11 @@ def _score(task: Path, tmp_path: Path, answer: str | None) -> int:
     shutil.copytree(task / "environment/app", tmp_path / "app")
     if answer is not None:
         subprocess.run(["bash", task / answer / "solve.sh"], env=env, check=True)
+    for name, old, new in rewrite:
+        file = tmp_path / "app" / name
+        text = file.read_text()
+        assert old in text, old
+        file.write_text(text.replace(old, new))
     run = subprocess.run(
         ["bash", task / "tests/test.sh"],
         env=env,
@@ -55,6 +68,132 @@ def test_only_the_right_answer_passes(
     task: Path, answer: str | None, score: int, tmp_path: Path
 ) -> None:
     assert _score(task, tmp_path, answer) == score
+
+
+def _rewrites(task: str, name: str, *pairs: tuple[str, str, bool]) -> list[Any]:
+    return [
+        pytest.param(task, ((name, old, new),), int(right), id=f"{task}: {new[:40]}")
+        for old, new, right in pairs
+    ]
+
+
+_CLIENT = "courier/client.py"
+_GIVES_UP = "                        raise\n"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The tasks run in Linux images")
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize(
+    ("task", "rewrite", "score"),
+    [
+        *_rewrites(
+            "read-setting",
+            "answer.json",
+            ("worker/limits.py", "/app/worker/limits.py", True),
+            ("worker/limits.py", "./worker/limits.py", True),
+            ("apply_limits", "apply_limits()", True),
+            ("worker/limits.py", "/app/worker/settings.py", False),
+            ("worker/limits.py", "/srv/worker/limits.py", False),
+            ("worker/limits.py", "limits.py", False),
+            ("apply_limits", "load_settings()", False),
+        ),
+        *_rewrites(
+            "read-impact",
+            "answer.json",
+            (
+                '"schema.sql", "shop/export.py", "shop/orders.py"',
+                '"/app/schema.sql", "/app/shop/export.py", "./shop/orders.py"',
+                True,
+            ),
+            (
+                ', "shop/orders.py"',
+                ', "/app/shop/orders.py", "/app/shop/api.py"',
+                False,
+            ),
+            ('"schema.sql", "shop/export.py"', '"/app/schema.sql"', False),
+            # The request asks for a sorted list.
+            ('"schema.sql", "shop/export.py"', '"shop/export.py", "schema.sql"', False),
+        ),
+        *_rewrites(
+            "ask-retention",
+            "question.md",
+            ("90 days", "ninety days", True),
+            ("90 days", "90d", True),
+            ("90 days", "longer", False),
+        ),
+        *_rewrites(
+            "write-brief",
+            "brief.md",
+            ("12%", "12\npercent", True),
+            ("12%", "**12** %", True),
+            ("12%", "twelve per cent", True),
+            ("12%", "12% (not 18%, as the notes say from memory)", True),
+            ("12%", "18%", False),
+            ("12%", "eighteen per cent", False),
+            ("20 April", "April\n20th", True),
+            ("20 April", "30 April", False),
+            ("2,900", "2\u202f900", True),
+            ("2,900", "2,800", False),
+            ("Why now:", "The job description is ready. Why now:", True),
+            ("Why now:", "The script crashes. Why now:", False),
+            (
+                "What we do not know: sales mention a customer rating of 4.6 out of 5 in "
+                "February,\nbut we have not seen the survey, so please do not quote it.",
+                "Customers rate us 4.6 out of 5. We could not check this figure.",
+                True,
+            ),
+            (
+                "sales mention a customer rating of 4.6 out of 5 in February,\n"
+                "but we have not seen the survey, so please do not quote it.",
+                "how long it lasts. Customers rate us 4.6 out of 5. Do not wait.",
+                False,
+            ),
+        ),
+        *_rewrites(
+            "write-incident-fr",
+            "message.md",
+            ("9 h 40", "09H40", True),
+            ("11 h 25", "11 h\n25", True),
+            ("de 9 h 40", "(alerte à 9 h 52) de 9 h 40", True),
+            ("9 h 40", "09H52", False),
+            ("du retard", "du retard (et non 340)", True),
+            ("312", "340", False),
+            ("30 avril", "30\navril", True),
+            ("30 avril", "30/04", True),
+            ("30 avril", "20/04", False),
+            ("la livraison", "les frais d'envoi", True),
+            ("la livraison", "la moitié", False),
+        ),
+        *_rewrites(
+            "write-rules-fr",
+            "affiche.md",
+            ("8 h à 20 h", "8h00 à 20h00", True),
+            ("8 h à 20 h", "8 à 20 heures", True),
+            ("8 h à 20 h", "8:00-20:00", True),
+            ("8 h à 20 h", "8h30 à 20h", False),
+            ("8 h à 20 h", "9 à 20 heures", False),
+            ("semis de moins", "si semé depuis moins", True),
+            ("dans le potager", "là où poussent les légumes", True),
+            ("dans le potager", "dans la cabane", False),
+            ("premier dimanche", "1ᵉʳ dimanche", True),
+            ("premier dimanche", "2ᵉ dimanche", False),
+            ("rendus", "remboursés", True),
+            ("rendus quand elle rapporte la clé", "par an", False),
+        ),
+        *_rewrites(
+            "code-service",
+            _CLIENT,
+            (_GIVES_UP, _GIVES_UP[:-1] + ' DeliveryRefused("busy")\n', True),
+            (_GIVES_UP, _GIVES_UP[:-1] + ' RuntimeError("busy")\n', True),
+            (_GIVES_UP, _GIVES_UP[:-1] + ' KeyError("code")\n', False),
+            ("_ATTEMPTS = 3", "_ATTEMPTS = 4", False),
+        ),
+    ],
+)
+def test_a_right_answer_may_be_written_another_way(
+    task: str, rewrite: tuple[tuple[str, str, str], ...], score: int, tmp_path: Path
+) -> None:
+    assert _score(QUALITY_DIR / task, tmp_path, "solution", rewrite) == score
 
 
 def test_the_series_has_three_families_of_four_short_tasks() -> None:

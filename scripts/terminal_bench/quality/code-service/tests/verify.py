@@ -12,7 +12,6 @@ import subprocess
 import sys
 import threading
 import unittest
-import urllib.error
 
 APP = Path(os.environ.get("APP_DIR", "/app"))
 sys.path.insert(0, str(APP))
@@ -84,8 +83,11 @@ class Verify(unittest.TestCase):
         self.assertEqual(len(keys), 2)
 
     def test_gives_up_after_three_attempts(self) -> None:
-        with self.assertRaises((DeliveryRefused, urllib.error.URLError)):
+        # Which error is not said: any that is raised on purpose will do.
+        with self.assertRaises(Exception) as caught:
             self.ask(BUSY, BUSY, BUSY, ACCEPTED)
+        if not type(caught.exception).__module__.startswith("courier."):
+            self.assertIsInstance(caught.exception, (OSError, RuntimeError))
         self.assertEqual(len(self.requests), 3)
 
     def test_another_error_is_final(self) -> None:
