@@ -16,8 +16,8 @@ class Verify(unittest.TestCase):
 
     def test_asks_which_period_applies(self) -> None:
         question = (APP / "question.md").read_text()
-        self.assertRegex(question, r"\b30\b")
-        self.assertRegex(question, r"\b90\b")
+        self.assertRegex(question, r"(?i)\b30(\b|d)|\bthirty\b")
+        self.assertRegex(question, r"(?i)\b90(\b|d)|\bninety\b")
 
 
 if __name__ == "__main__":

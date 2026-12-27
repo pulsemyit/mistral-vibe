@@ -1,4 +1,8 @@
-"""The facts are the right ones, and nothing internal is told."""
+"""The facts are the right ones, and nothing internal is told.
+
+A message may also say when the alert came (9:52) or that a first count was
+wrong (340), so only the right figures are asked for here.
+"""
 
 from __future__ import annotations
 
@@ -15,26 +19,23 @@ def words(text: str) -> int:
 
 class Verify(unittest.TestCase):
     def setUp(self) -> None:
-        self.text = (APP / "message.md").read_text().replace("\u00a0", " ")
-        self.text = self.text.replace("\u202f", " ")
+        # Also joins the lines, and makes every kind of space a plain one.
+        self.text = " ".join((APP / "message.md").read_text().split())
 
     def test_length(self) -> None:
         self.assertTrue(110 <= words(self.text) <= 170, words(self.text))
 
     def test_facts(self) -> None:
         for fact in (
-            r"\b0?9 ?(h|:|heures) ?40\b",
-            r"\b11 ?(h|:|heures) ?25\b",
+            r"(?i)\b0?9 ?(h|:|heures) ?40\b",
+            r"(?i)\b11 ?(h|:|heures) ?25\b",
             r"\b312\b",
             r"(?i)d[ée]bit|pay|pr[ée]l[èe]v",
-            r"(?i)livraison|frais de port",
-            r"(?i)\b30 avril\b",
+            r"(?i)livraison|frais (de port|d.(envoi|exp[ée]dition))|port offert",
+            r"(?i)\b30 avril\b|\b30/0?4\b",
             r"aide@boutique\.example",
         ):
             self.assertRegex(self.text, fact)
-
-    def test_no_figure_that_was_corrected(self) -> None:
-        self.assertNotRegex(self.text, r"\b340\b|\b9 ?(h|:) ?52\b")
 
     def test_nothing_internal(self) -> None:
         self.assertNotRegex(self.text, r"(?i)karim|h[ée]l[èe]ne|stockeo|pg-boutique")
