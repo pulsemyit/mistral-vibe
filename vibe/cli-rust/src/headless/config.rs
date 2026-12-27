@@ -23,6 +23,7 @@ pub fn agent_config(
         max_turns: options.max_turns,
         max_price: options.max_price,
         max_session_tokens: options.max_tokens,
+        time_limit: options.time_limit,
         system_prompt: options.system_prompt.clone(),
         headless: true,
         trust_workspace: options.trust,

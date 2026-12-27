@@ -100,6 +100,7 @@ fn agent_config_omits_none_optionals() {
     assert!(json.get("maxTurns").is_none());
     assert!(json.get("maxPrice").is_none());
     assert!(json.get("maxSessionTokens").is_none());
+    assert!(json.get("timeLimit").is_none());
 }
 
 #[test]
@@ -478,6 +479,7 @@ fn headless_options_with_budgets() -> HeadlessOptions {
         max_turns: Some(5),
         max_price: Some(1.5),
         max_tokens: Some(10000),
+        time_limit: Some(90.0),
         ..headless_options()
     }
 }
@@ -486,6 +488,7 @@ fn headless_options_with_budgets() -> HeadlessOptions {
 fn agent_config_serializes_runtime_limits() {
     let config = agent_config(&headless_options_with_budgets(), None, None).unwrap();
     let json = serde_json::to_value(&config).unwrap();
+    assert_eq!(json.get("timeLimit").and_then(Value::as_f64), Some(90.0));
     assert_eq!(json.get("maxTurns").and_then(Value::as_u64), Some(5));
     assert_eq!(json.get("maxPrice").and_then(Value::as_f64), Some(1.5));
     assert_eq!(

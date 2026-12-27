@@ -521,6 +521,9 @@ class AgentConfig(ProtocolModel):
     max_turns: int | None = None
     max_price: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     max_session_tokens: int | None = Field(default=None, ge=0)
+    # Seconds the client still gives the run. The client stops it; the server
+    # only tells the model the time left (``show_elapsed_time``).
+    time_limit: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     headless: bool = False
     # Off for a session whose turn no one watches, so it is never asked to
     # write the todo plan the client would show in it.

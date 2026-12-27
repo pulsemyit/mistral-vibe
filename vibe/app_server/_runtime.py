@@ -22,6 +22,7 @@ import shutil
 import stat
 import tempfile
 import threading
+import time
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from pydantic import JsonValue, ValidationError
@@ -1822,6 +1823,7 @@ class HarnessProcess:
             # matching binding is merged into every session's compiled
             # hooks at context build (see merge_agents_md_hook).
             from vibe.app_server._agents_md_hooks import agents_md_hook_handlers
+            from vibe.app_server._elapsed_time import elapsed_time_hook_handlers
             from vibe.app_server._result_review import result_review_hook_handlers
             from vibe.app_server._verification_reminder import (
                 verification_hook_handlers,
@@ -1831,6 +1833,7 @@ class HarnessProcess:
                 builtin_hooks = agents_md_hook_handlers(self.harness_files)
                 verification = verification_hook_handlers()
                 result_review = result_review_hook_handlers()
+                elapsed_time = elapsed_time_hook_handlers()
                 cast(Any, candidate).configure_hook_handlers(
                     replace(
                         builtin_hooks,
@@ -1838,6 +1841,7 @@ class HarnessProcess:
                             **builtin_hooks.post_tool_call,
                             **verification.post_tool_call,
                             **result_review.post_tool_call,
+                            **elapsed_time.post_tool_call,
                         },
                         post_agent_turn={
                             **verification.post_agent_turn,
@@ -1845,6 +1849,7 @@ class HarnessProcess:
                         },
                         pre_agent_turn={
                             **builtin_hooks.pre_agent_turn,
+                            **elapsed_time.pre_agent_turn,
                             SESSION_START_CONTEXT_BINDING_ID: session_start_context_handler(
                                 self.session_start_contexts
                             ),
@@ -2545,6 +2550,7 @@ class HarnessProcess:
 
         # Import the provider service after loading the bundled Harness package.
         from vibe.app_server._context_breakdown import ModelRequestLog
+        from vibe.app_server._elapsed_time import merge_elapsed_time_hooks
         from vibe.app_server._mcp_paths import mcp_descriptor_cache_root
         from vibe.app_server._plugins import (
             plugin_agent_names,
@@ -2602,7 +2608,10 @@ class HarnessProcess:
                 max_total_tokens=options.max_session_tokens, max_price=options.max_price
             )
             if options.max_session_tokens is not None or options.max_price is not None
-            else None
+            else None,
+            stops_at=None
+            if options.time_limit is None
+            else time.monotonic() + options.time_limit,
         )
 
         def completion_pricing(model: ModelConfig) -> CompletionPricing:
@@ -3917,6 +3926,8 @@ class HarnessProcess:
                 hooks = merge_result_review_hooks(hooks)
             elif config.enable_verification_reminder:
                 hooks = merge_verification_hooks(hooks)
+            if config.show_elapsed_time:
+                hooks = merge_elapsed_time_hooks(hooks)
             scoped_post_agent_hooks, main_post_agent_hooks = _post_agent_hook_counts(
                 hook_result, plugin_hooks, session_client_hooks
             )
