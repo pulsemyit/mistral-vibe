@@ -32,10 +32,13 @@ from vibe.app_server._process_services import ProcessServices
 from vibe.app_server._result_review import (
     MAX_SEND_BACKS,
     REVIEWER_INSTRUCTIONS,
+    ReportedDefect,
+    _Documents,
     _files_changed_since,
     _keep_files,
     _restore_files,
     _verdict,
+    _writes_elsewhere,
 )
 from vibe.app_server._runtime import HarnessProcess
 from vibe.app_server._session_hosts import NO_SESSION_HOSTS
@@ -86,7 +89,10 @@ def _bash(command: str) -> _Step:
 
 
 def _report(
-    *, command: str = _CHECK, requirement: str = "rounded to 2 decimals"
+    *,
+    command: str = _CHECK,
+    requirement: str = "rounded to 2 decimals",
+    source: str | None = None,
 ) -> str:
     return json.dumps({
         "defects": [
@@ -96,6 +102,7 @@ def _report(
                 "observed": "1.23456",
                 "expected": "1.23",
             }
+            | ({"source": source} if source else {})
         ],
         "remarks": [],
     })
@@ -211,9 +218,10 @@ async def _run_turn(
     enabled: bool = True,
     max_turns: int | None = None,
     before_close: Callable[[], Awaitable[object]] | None = None,
+    request: str = _REQUEST,
 ) -> _Run:
     work = tmp_path / "work"
-    work.mkdir()
+    work.mkdir(exist_ok=True)
     monkeypatch.setenv("VIBE_ENABLE_RESULT_REVIEW", str(enabled).lower())
     # Both on: the reminder must stay silent.
     monkeypatch.setenv("VIBE_ENABLE_VERIFICATION_REMINDER", "true")
@@ -225,7 +233,7 @@ async def _run_turn(
             await adapter.start_turn(
                 TurnStartParams(
                     session_id=adapter.session_id,
-                    message=[TextContentBlock(text=_REQUEST)],
+                    message=[TextContentBlock(text=request)],
                 )
             )
             async with asyncio.timeout(45):
@@ -374,6 +382,86 @@ async def test_an_unproven_defect_is_only_a_remark(
     assert any("Not reproduced" in warning for warning in run.warnings)
 
 
+_RULE = "Every amount is written with exactly two decimals."
+
+
+def _rules(tmp_path: Path) -> Path:
+    path = tmp_path / "work" / "docs" / "rules.md"
+    path.parent.mkdir(parents=True)
+    path.write_text(f"# Rules\n\n- {_RULE}\n")
+    # Older than the turn, whatever the clock's step.
+    time.sleep(0.05)
+    return path
+
+
+@pytest.mark.asyncio
+async def test_a_rule_of_a_named_document_sends_the_work_back(
+    tmp_path: Path, process_services: ProcessServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rules = _rules(tmp_path)
+    report = _report(requirement=_RULE, source="docs/rules.md")
+    model = _Model(
+        [_write("out.txt", "1.23456"), "done", _write("out.txt", "1.23"), "fixed"],
+        [_bash(_CHECK), report, _CLEAN],
+    )
+
+    run = await _run_turn(
+        tmp_path,
+        process_services,
+        monkeypatch,
+        model,
+        request="Write the total to out.txt. Follow docs/rules.md.",
+    )
+
+    assert run.answers == ["done", "fixed"]
+    assert f"Written in: {rules}" in model.agent_saw[2][-1]
+    review = run.read.result_review
+    assert review is not None
+    assert (review.reviews, review.sent_back) == (2, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_rule_the_agent_wrote_is_only_a_remark(
+    tmp_path: Path, process_services: ProcessServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _rules(tmp_path)
+    report = _report(requirement=_RULE, source="docs/rules.md")
+    model = _Model(
+        [_bash("echo >> docs/rules.md; echo 1.23456 > out.txt"), "done"],
+        [_bash(_CHECK), report],
+    )
+
+    run = await _run_turn(
+        tmp_path,
+        process_services,
+        monkeypatch,
+        model,
+        request="Write the total to out.txt. Follow docs/rules.md.",
+    )
+
+    assert run.answers == ["done"]
+    review = run.read.result_review
+    assert review is not None
+    assert (review.sent_back, review.remarks) == (0, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_write_to_a_database_is_reviewed_without_a_changed_file(
+    tmp_path: Path, process_services: ProcessServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # No such server: the command fails, and leaves no file.
+    write = "psql -h 127.0.0.1 -p 1 -c 'INSERT INTO totals VALUES (1.23)'"
+    model = _Model([_bash(write), "done"], [_CLEAN])
+
+    run = await _run_turn(tmp_path, process_services, monkeypatch, model)
+
+    assert run.answers == ["done"]
+    [seen] = model.reviewer_saw
+    assert "Vibe saw no changed file." in seen
+    assert "commands that write to a service or a database" in seen
+    assert "INSERT INTO" not in seen
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("reviewer", "seconds"),
@@ -514,6 +602,12 @@ async def test_a_file_the_reviewer_altered_is_put_back(
     ("agent", "enabled", "max_turns"),
     [
         pytest.param([_bash("true"), "done"], True, None, id="nothing-changed"),
+        pytest.param(
+            [_bash("ls; grep -rn total . | head; git log -3"), "done"],
+            True,
+            None,
+            id="only-reads",
+        ),
         pytest.param(["done"], True, None, id="no-tool"),
         pytest.param([_write("a.txt", "x"), "done"], True, 4, id="few-turns-left"),
         pytest.param([_write("a.md", "x"), "done"], False, None, id="off"),
@@ -578,6 +672,183 @@ def test_a_defect_needs_a_quoted_requirement_a_run_command_and_a_difference() ->
     assert defects(command="") == 0
     assert defects(command="python check.py") == 0
     assert defects(observed="1.23") == 0
+
+
+def _source(
+    tmp_path: Path,
+    messages: str,
+    source: str,
+    *,
+    quote: str = _RULE,
+    written: Sequence[Path] = (),
+) -> str | None:
+    documents = _Documents(messages, tmp_path / "work", time.time(), frozenset(written))
+    return documents.source_of(
+        ReportedDefect(
+            requirement=quote, source=source, command="c", observed="o", expected="e"
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("messages", "named"),
+    [
+        ("Follow docs/rules.md.", True),
+        ("Follow @docs/rules.md, then stop", True),
+        ("Follow ./docs/rules.md", True),
+        ("Follow {work}/docs/rules.md", True),
+        ("The rules are in docs/", True),
+        ("The rules are in `docs`", True),
+        ("The rules are in {work}/docs", True),
+        ("Follow the rules", False),
+        ("Update the docs", False),
+        ('They said "update the docs"', False),
+        ("Follow docs/other.md", False),
+        ("Follow docs/rules.md.bak", False),
+        ("Follow old/docs/rules.md", False),
+        ("See https://example.com/docs/rules.md", False),
+        ("Work in {work}", False),
+        ("Work in {work}/", False),
+        ("Everything under / counts", False),
+    ],
+)
+def test_a_document_must_be_named_by_the_user(
+    tmp_path: Path, messages: str, named: bool
+) -> None:
+    rules = _rules(tmp_path)
+
+    found = _source(tmp_path, messages.format(work=tmp_path / "work"), "docs/rules.md")
+
+    assert found == (str(rules) if named else None)
+
+
+def test_a_document_outside_the_project_may_be_named(tmp_path: Path) -> None:
+    (tmp_path / "work").mkdir()
+    rules = tmp_path / "shared" / "rules.md"
+    rules.parent.mkdir()
+    rules.write_text(_RULE)
+    time.sleep(0.05)
+
+    for named in ("../shared/rules.md", "../shared/", str(rules), str(rules.parent)):
+        assert _source(tmp_path, f"Follow {named}", str(rules)) == str(rules)
+    assert _source(tmp_path, f"Work in {tmp_path}", str(rules)) is None
+
+
+def test_the_home_folder_names_no_document(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "work").mkdir()
+    home = tmp_path / "home"
+    (home / "team").mkdir(parents=True)
+    rules = home / "team" / "rules.md"
+    rules.write_text(_RULE)
+    time.sleep(0.05)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+
+    assert _source(tmp_path, f"Look in {home}/", str(rules)) is None
+    assert _source(tmp_path, "Look in ~/team/", "~/team/rules.md") == str(rules)
+
+
+@pytest.mark.parametrize(
+    ("quote", "found"),
+    [
+        (_RULE, True),
+        ("every  amount is WRITTEN\nwith exactly two decimals", True),
+        ("Every amount is written with three decimals.", False),
+        ("two decimals", False),
+        ("", False),
+    ],
+)
+def test_a_document_must_hold_the_quote(
+    tmp_path: Path, quote: str, found: bool
+) -> None:
+    _rules(tmp_path)
+
+    source = _source(tmp_path, "Follow docs/rules.md", "docs/rules.md", quote=quote)
+
+    assert (source is not None) is found
+
+
+def test_a_document_changed_during_the_turn_is_refused(tmp_path: Path) -> None:
+    rules = _rules(tmp_path)
+    follow = "Follow docs/rules.md"
+    assert _source(tmp_path, follow, "docs/rules.md") is not None
+
+    assert _source(tmp_path, follow, "docs/rules.md", written=[rules]) is None
+
+    since = time.time()
+    time.sleep(0.05)
+    rules.write_text(rules.read_text())
+    # A command may set the modification time back.
+    os.utime(rules, (0, 0))
+    documents = _Documents(follow, tmp_path / "work", since, frozenset())
+    defect = ReportedDefect(
+        requirement=_RULE,
+        source="docs/rules.md",
+        command="c",
+        observed="o",
+        expected="e",
+    )
+    assert documents.source_of(defect) is None
+
+
+def test_a_huge_or_missing_document_or_a_folder_is_refused(tmp_path: Path) -> None:
+    rules = _rules(tmp_path)
+    with rules.open("a") as file:
+        file.write("x" * _result_review._MAX_DOCUMENT_BYTES)
+    time.sleep(0.05)
+
+    assert _source(tmp_path, "Follow docs/rules.md", "docs/rules.md") is None
+    assert _source(tmp_path, "Follow docs/none.md", "docs/none.md") is None
+    assert _source(tmp_path, "Follow docs/", "docs") is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs links")
+def test_a_link_out_of_the_project_is_refused(tmp_path: Path) -> None:
+    rules = _rules(tmp_path)
+    outside = tmp_path / "outside.md"
+    outside.write_text(_RULE)
+    (rules.parent / "inside-link.md").symlink_to(rules)
+    (rules.parent / "outside-link.md").symlink_to(outside)
+    time.sleep(0.05)
+
+    def source(name: str) -> str | None:
+        return _source(tmp_path, f"Follow docs/ and docs/{name}", f"docs/{name}")
+
+    assert source("inside-link.md") is not None
+    assert source("outside-link.md") is None
+    assert _source(tmp_path, "Follow docs/", "docs/../../outside.md") is None
+
+
+@pytest.mark.parametrize(
+    ("command", "writes"),
+    [
+        ("curl -X PUT http://localhost/items/1 -d '{}'", True),
+        ("cd /tmp && curl -sSXDELETE http://localhost/items/1", True),
+        ("curl --request=patch http://localhost/items/1", True),
+        ("curl -sT report.csv http://localhost/files/", True),
+        ("for f in *.csv; do curl -F file=@$f http://localhost/; done", True),
+        ("psql -c 'insert into totals values (1)'", True),
+        ("PGPASSWORD=x psql app <<'SQL'\nUPDATE totals SET v = 1;\nSQL", True),
+        ("echo 'DELETE FROM totals' | mysql app", True),
+        ("docker exec -i db psql -c 'CREATE TABLE t (v int)'", True),
+        ("sudo -u postgres psql -c 'DROP TABLE t'", True),
+        ("curl -s http://localhost/items?q=PUT", False),
+        ("curl -X POST http://localhost/_search -d '{}'", False),
+        ("curl -F user=a -F password=b http://localhost/token", False),
+        ("curl -o File.txt -H 'X-T: PUT' http://localhost/", False),
+        ("psql -c 'select * from totals'", False),
+        ("grep -rn 'insert into' psql/", False),
+        ("grep 'insert into' a.sql; psql -c 'select 1'", False),
+        ("docker logs mysql | grep 'insert into'", False),
+        ("cat a.txt | wc -l", False),
+        ("echo 'unclosed", False),
+        ("", False),
+    ],
+)
+def test_only_a_plain_write_elsewhere_counts(command: str, writes: bool) -> None:
+    assert _writes_elsewhere(command) is writes
 
 
 @pytest.mark.parametrize("answer", ["", "fine", "{", "[]", '{"remarks": []}'])
