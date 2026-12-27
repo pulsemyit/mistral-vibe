@@ -636,6 +636,7 @@ impl Cli {
             max_turns: None,
             max_price: None,
             max_session_tokens: None,
+            time_limit: None,
             system_prompt: None,
             headless: false,
             // A worktree implies trust.

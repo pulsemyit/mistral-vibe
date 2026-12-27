@@ -1428,6 +1428,14 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
             " not follow. Guidance only: nothing is blocked."
         ),
     )
+    show_elapsed_time: Annotated[bool, WithReplaceMerge()] = Field(
+        default=False,
+        description=(
+            "Tell the model, about every 10 minutes of a turn and after a"
+            " compaction, the time, how long the turn has run and the time left"
+            " before --time-limit, if one was given. Read when a session opens."
+        ),
+    )
     experimental_minimal_harness_prompt: Annotated[bool, WithReplaceMerge()] = Field(
         default=False,
         description=(

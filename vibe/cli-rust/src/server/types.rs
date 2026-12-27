@@ -507,6 +507,9 @@ pub struct AgentConfig {
     pub max_price: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_session_tokens: Option<u64>,
+    /// Told to the model only: the client itself stops the run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time_limit: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
     #[serde(skip_serializing_if = "skip_default_bool", default)]

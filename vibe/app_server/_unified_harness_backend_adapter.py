@@ -271,6 +271,7 @@ from vibe.app_server._dispatch import (
     validate_params,
 )
 from vibe.app_server._effect_output_cap import capped_effect_entry
+from vibe.app_server._elapsed_time import elapsed_time_note, register_clock
 from vibe.app_server._enter_worktree import (
     ENTER_WORKTREE_TOOL_NAME,
     EnteredWorktree,
@@ -1950,9 +1951,14 @@ class CompletionBudgetSlot:
     """
 
     budget: RunCompletionBudget | None = None
+    stops_at: float | None = None
+    """When the client stops the run, on the monotonic clock. The client keeps this
+    limit: here it is only told to the model.
+    """
 
     def adopt(self, other: CompletionBudgetSlot) -> None:
         self.budget = other.budget
+        self.stops_at = other.stops_at
 
     @property
     def local(self) -> SharedCompletionBudget | None:
@@ -15161,6 +15167,7 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         )
         if self.runtime_host.runtime_type != "target":
             register_session(session.session_id, self._remind_verification)
+            register_clock(session.session_id, self._tell_elapsed_time)
         self._result_review: ResultReview | None = None
         # Goal notes sent into a running turn go one at a time, in the order
         # they were made, so an older note never lands after a newer one.
@@ -15230,6 +15237,13 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             logger.warning("Failed to send the verification reminder", exc_info=exc)
             return False
         return True
+
+    async def _tell_elapsed_time(self, turn_id: str, elapsed: str) -> str | None:
+        """Give the running turn ``turn_id`` a hidden note of the time; its text."""
+        note = elapsed_time_note(
+            elapsed, stops_at=self._context.completion_budget.stops_at
+        )
+        return note if await self.add_context(turn_id, note) else None
 
     def offer_result_review(self, host: ReviewerHost) -> None:
         """Let ``host`` open the reviewers of this session's turns.
@@ -15314,7 +15328,7 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
                 )
             )
         except SessionBackendError as exc:
-            logger.warning("Failed to send a review note", exc_info=exc)
+            logger.warning("Failed to send a note to the model", exc_info=exc)
             return False
         return True
 

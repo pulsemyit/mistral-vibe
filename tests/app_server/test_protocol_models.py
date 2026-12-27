@@ -385,6 +385,7 @@ def test_session_start_wraps_vibe_configuration_in_agent_config() -> None:
             "maxTurns": None,
             "maxPrice": None,
             "maxSessionTokens": None,
+            "timeLimit": None,
             "headless": True,
             "todoPlan": True,
             "trustWorkspace": False,
