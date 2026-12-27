@@ -1441,8 +1441,9 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
         description=(
             "When a turn that modified a file or ran a command gives its final"
             " answer, ask the model once to read again the passages that could be"
-            " taken two ways, and to correct its work only if the text says"
-            " otherwise. It uses extra tokens and time. Read when a session opens."
+            " taken two ways, and to correct its work if the text says otherwise or,"
+            " when no words settle it, if another reading gives every rule and value"
+            " an effect. It uses extra tokens and time. Read when a session opens."
         ),
     )
     experimental_minimal_harness_prompt: Annotated[bool, WithReplaceMerge()] = Field(

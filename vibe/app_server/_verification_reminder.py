@@ -3,7 +3,8 @@
 - ``enable_verification_reminder``: verify what it changed. Due when a file that
   is not documentation was modified after the last shell command.
 - ``settle_open_choices``: settle, from the text of the request, the choices that
-  could go two ways. Due when the Turn modified a file or ran a command.
+  could go two ways; when no words do, by the reading that gives every rule and
+  value an effect. Due when the Turn modified a file or ran a command.
 
 A ``post_tool_call`` hook records these facts per Turn. When the model then gives
 its final answer, a ``post_agent_turn`` hook asks the Session to add one model-only
@@ -85,11 +86,15 @@ _OPEN_CHOICES = (
     "Before you finish, go back once over the choices you made in this turn:"
     " passages of the request, or of a document it points to, that can be read in"
     " two ways; points your answer flags as uncertain; given data or rules you left"
-    " unused. For each one, read the source again and look for the exact words that"
-    " settle it. Change your work, and check it again, only if those words say"
-    " something else than what you did. Otherwise keep the work as it is and state"
-    " the assumption. Do not add anything that was not asked for. If there is no"
-    " such choice, change nothing."
+    " unused. For each one, read the source again and follow the exact words that"
+    " settle it. If no words do, prefer the reading under which every given rule and"
+    " value has an effect: a reading that leaves a rule never applied or a value never"
+    " used needs words that support it, not the impression that it does not matter."
+    " What the text itself sets aside stays aside. If the choice is still open, keep"
+    " your work and state the assumption. Change your work, and check it again, only"
+    " where this calls for something else than what you did. Using a value does not"
+    " call for a new output: do not add anything that was not asked for. If there is"
+    " no such choice, change nothing."
 )
 
 
