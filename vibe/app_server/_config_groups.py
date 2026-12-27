@@ -84,6 +84,7 @@ SETTING_GROUPS: tuple[tuple[str, str, frozenset[str]], ...] = (
             "result_review_open_points",
             "protect_running_services",
             "follow_written_rules",
+            "prefer_effective_readings",
             "show_elapsed_time",
             "settle_open_choices",
             "try_neighbouring_cases",
