@@ -3720,6 +3720,7 @@ class HarnessProcess:
                     compaction_reasoning_limit_tokens=(
                         config.compaction_reasoning_limit_tokens or None
                     ),
+                    stop_repeated_reasoning=config.stop_repeated_reasoning,
                     subagent_max_children=config.max_subagents,
                     subagent_max_concurrent_turns=config.max_concurrent_subagents,
                     session_api=session_api,

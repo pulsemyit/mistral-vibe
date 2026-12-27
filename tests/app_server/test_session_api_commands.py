@@ -896,6 +896,8 @@ _KNOWN_LOCAL_FIELDS = frozenset({
     "session_api",
     "shell",
     "skills",
+    # A session setting, independent of the model route.
+    "stop_repeated_reasoning",
     "stream_idle_timeout_s",
     "subagent_max_children",
     "subagent_max_concurrent_turns",

@@ -38,6 +38,7 @@ _CLARIFICATION_TOOL_NAME = "ask_user_question"
 _INJECTED_PREFIXES = (
     "Runtime notification:\n",
     "Your previous response was discarded because it reached the output token limit",
+    "Your previous response was discarded because it kept repeating the same passage",
     "Your previous response was discarded because it contained a ",
     "You are continuing a trajectory after a context compaction.\n",
     "</previous_user_messages>\n\nHere is a summary of what has happened so far:",

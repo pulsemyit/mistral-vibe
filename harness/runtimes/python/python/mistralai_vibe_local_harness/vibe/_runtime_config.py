@@ -497,6 +497,9 @@ class LocalRuntimeAdapterConfig:
     # abandoned so Core falls back to the standalone request. ``None`` lets it
     # reason up to the output cap.
     compaction_reasoning_limit_tokens: int | None = 32_000
+    # Stops an agent request whose reasoning keeps repeating the same passage,
+    # so Core asks for another reply within its output limit recovery.
+    stop_repeated_reasoning: bool = False
     # OpenAI-compatible providers expose reasoning under different keys.
     reasoning_field_name: str = "reasoning_content"
     # Some OpenAI-compatible endpoints never emit a finish reason.
@@ -831,6 +834,7 @@ _LOCAL_RUNTIME_ADAPTER_BEHAVIOR_FIELDS = frozenset({
     "agent_max_tokens",
     "compaction_max_tokens",
     "compaction_reasoning_limit_tokens",
+    "stop_repeated_reasoning",
     "reasoning_field_name",
     "emits_finish_reason",
     "tool_result_images",

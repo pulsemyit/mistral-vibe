@@ -162,6 +162,10 @@ def test_compaction_and_output_limits_default_on() -> None:
     assert config.output_limit_retries == 6
 
 
+def test_repeated_reasoning_is_not_stopped_by_default() -> None:
+    assert VibeConfigSchema().stop_repeated_reasoning is False
+
+
 def test_output_caps_default_off() -> None:
     config = VibeConfigSchema()
     assert config.agent_max_output_tokens == 0

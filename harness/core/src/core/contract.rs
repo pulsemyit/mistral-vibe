@@ -78,6 +78,7 @@ fn reducing_the_same_command_twice_from_equal_states_agrees() {
             ))],
             finish_reason: CompletionFinishReason::Stop,
             usage: test_usage(),
+            repeated_passage: false,
         },
     };
 

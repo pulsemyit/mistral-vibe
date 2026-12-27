@@ -74,6 +74,10 @@ pub(crate) struct CompletionResult {
     pub parts: Vec<CompletionResultPart>,
     pub finish_reason: CompletionFinishReason,
     pub usage: TokenUsage,
+    /// The Runtime stopped the reply because it kept repeating the same passage.
+    /// Its finish reason is `length`, so output limit recovery applies to it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub repeated_passage: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
