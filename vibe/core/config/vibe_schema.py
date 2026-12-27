@@ -1446,6 +1446,16 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
             " an effect. It uses extra tokens and time. Read when a session opens."
         ),
     )
+    try_neighbouring_cases: Annotated[bool, WithReplaceMerge()] = Field(
+        default=False,
+        description=(
+            "When a turn that modified a file other than documentation gives its"
+            " final answer, ask the model once, if it corrected a defect, to name the"
+            " general cause, to try at least two other cases of it and to correct its"
+            " work if one fails. It uses extra tokens and time. Read when a session"
+            " opens."
+        ),
+    )
     experimental_minimal_harness_prompt: Annotated[bool, WithReplaceMerge()] = Field(
         default=False,
         description=(

@@ -3923,8 +3923,13 @@ class HarnessProcess:
             hooks = merge_agents_md_hook(hooks)
             # The reminders run first: a review then reads the final work. It checks
             # more than the verification reminder asks for: never both.
-            if config.settle_open_choices or (
-                config.enable_verification_reminder and not config.enable_result_review
+            if (
+                config.settle_open_choices
+                or config.try_neighbouring_cases
+                or (
+                    config.enable_verification_reminder
+                    and not config.enable_result_review
+                )
             ):
                 hooks = merge_verification_hooks(hooks)
             if config.enable_result_review:

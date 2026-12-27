@@ -15229,6 +15229,7 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             and config.enable_verification_reminder
             and not config.enable_result_review,
             open_choices=due.open_choices and config.settle_open_choices,
+            neighbouring_cases=due.neighbouring_cases and config.try_neighbouring_cases,
         )
         if (
             not wanted
