@@ -1394,11 +1394,12 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
     enable_result_review: Annotated[bool, WithReplaceMerge()] = Field(
         default=False,
         description=(
-            "Before a turn that changed files ends, have a separate reviewer that"
-            " sees only your messages and the changed files look for a defect it"
-            " can reproduce, and send the work back for it, twice at most. It uses"
-            " extra tokens and time, and replaces enable_verification_reminder."
-            " Read when a session opens."
+            "Before a turn that changed files, or plainly wrote to a service or a"
+            " database, ends, have a separate reviewer that is told only your"
+            " messages and what changed look for a defect it can reproduce against"
+            " your messages or an unchanged document they point to, and send the"
+            " work back for it, twice at most. It uses extra tokens and time, and"
+            " replaces enable_verification_reminder. Read when a session opens."
         ),
     )
     experimental_minimal_harness_prompt: Annotated[bool, WithReplaceMerge()] = Field(
