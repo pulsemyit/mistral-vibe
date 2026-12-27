@@ -82,6 +82,7 @@ SETTING_GROUPS: tuple[tuple[str, str, frozenset[str]], ...] = (
             "enable_verification_reminder",
             "enable_result_review",
             "protect_running_services",
+            "follow_written_rules",
         }),
     ),
     (

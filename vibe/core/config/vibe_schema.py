@@ -1411,6 +1411,15 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
             " nothing is blocked."
         ),
     )
+    follow_written_rules: Annotated[bool, WithReplaceMerge()] = Field(
+        default=False,
+        description=(
+            "Ask the agent, in its system prompt, to apply the rules written in"
+            " your request, or in a document it points to, as they are written, to"
+            " try the doubtful cases it notices, and to tell you each rule it did"
+            " not follow. Guidance only: nothing is blocked."
+        ),
+    )
     experimental_minimal_harness_prompt: Annotated[bool, WithReplaceMerge()] = Field(
         default=False,
         description=(

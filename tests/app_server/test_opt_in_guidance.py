@@ -1,10 +1,11 @@
-"""The ``protect_running_services`` setting: the agent is asked to keep trials off
-the services it did not start.
+"""The settings that each add one section to the system message:
+``protect_running_services`` and ``follow_written_rules``.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 import tomli_w
@@ -15,6 +16,7 @@ from tests.conftest import build_test_vibe_config, get_base_config
 from vibe.app_server._process_services import ProcessServices
 from vibe.app_server._runtime import (
     _RUNNING_SERVICES_INSTRUCTIONS,
+    _WRITTEN_RULES_INSTRUCTIONS,
     HarnessProcess,
     _build_unified_system_instructions,
 )
@@ -26,7 +28,11 @@ from vibe.app_server._workspace_assets import WorkspaceAssetsCache
 from vibe.app_server.protocol import SessionOptions
 from vibe.core.config.harness_files import HarnessFilesManager
 
-_ADDED = f"\n\n{_RUNNING_SERVICES_INSTRUCTIONS}"
+_SECTIONS = {
+    "protect_running_services": f"\n\n{_RUNNING_SERVICES_INSTRUCTIONS}",
+    "follow_written_rules": f"\n\n{_WRITTEN_RULES_INSTRUCTIONS}",
+}
+_each_setting = pytest.mark.parametrize("setting", _SECTIONS)
 
 
 async def _context(
@@ -54,6 +60,7 @@ def _system_message(context: UnifiedSessionContext) -> str:
 
 
 @pytest.mark.asyncio
+@_each_setting
 @pytest.mark.parametrize("system_prompt", [None, "Custom base prompt."])
 async def test_only_the_setting_changes_the_system_message(
     tmp_path: Path,
@@ -61,6 +68,7 @@ async def test_only_the_setting_changes_the_system_message(
     monkeypatch: pytest.MonkeyPatch,
     process_services: ProcessServices,
     system_prompt: str | None,
+    setting: str,
 ) -> None:
     monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
 
@@ -78,13 +86,14 @@ async def test_only_the_setting_changes_the_system_message(
         return first
 
     default = await message()
-    off = await message(protect_running_services=False)
-    on = await message(protect_running_services=True)
+    off = await message(**{setting: False})
+    on = await message(**{setting: True})
 
-    assert _RUNNING_SERVICES_INSTRUCTIONS not in default
+    added = _SECTIONS[setting]
+    assert added not in default
     assert off == default
-    assert on.count(_ADDED) == 1
-    assert on.replace(_ADDED, "") == default
+    assert on.count(added) == 1
+    assert on.replace(added, "") == default
 
 
 def test_sessions_that_share_a_prompt_cache_keep_their_own_setting(
@@ -93,20 +102,27 @@ def test_sessions_that_share_a_prompt_cache_keep_their_own_setting(
     harness_files = HarnessFilesManager(sources=("user",)).for_session(tmp_path)
     cache = WorkspaceAssetsCache()
 
-    def message(*, protect: bool) -> str:
+    def message(**settings: Any) -> str:
         return _build_unified_system_instructions(
-            build_test_vibe_config(protect_running_services=protect),
+            build_test_vibe_config(**settings),
             harness_files,
             cwd=tmp_path,
             surface="cli",
             workspace_assets=cache,
         )
 
-    assert _ADDED in message(protect=True)
-    assert _ADDED not in message(protect=False)
+    def added(**settings: bool) -> list[str]:
+        text = message(**settings)
+        return [name for name, section in _SECTIONS.items() if section in text]
+
+    assert added(**dict.fromkeys(_SECTIONS, True)) == list(_SECTIONS)
+    for name in _SECTIONS:
+        assert added(**{name: True}) == [name]
+    assert added() == []
 
 
 @pytest.mark.asyncio
+@_each_setting
 @pytest.mark.parametrize("todo_plan", [False, True])
 async def test_a_subagent_gets_it_unless_it_has_its_own_prompt(
     tmp_path: Path,
@@ -114,6 +130,7 @@ async def test_a_subagent_gets_it_unless_it_has_its_own_prompt(
     monkeypatch: pytest.MonkeyPatch,
     process_services: ProcessServices,
     todo_plan: bool,
+    setting: str,
 ) -> None:
     """With ``todo_plan`` the subagent's prompt is built apart from its parent's."""
     monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
@@ -128,8 +145,9 @@ async def test_a_subagent_gets_it_unless_it_has_its_own_prompt(
         tmp_path,
         config_dir,
         process_services,
+        system_prompt=None,
         todo_plan=todo_plan,
-        protect_running_services=True,
+        **{setting: True},
     )
     parent = _system_message(context)
     assert context.plugin_provider is not None
@@ -140,5 +158,5 @@ async def test_a_subagent_gets_it_unless_it_has_its_own_prompt(
 
     # None: it runs on its parent's.
     assert (instructions["helper"] is None) is not todo_plan
-    assert (instructions["helper"] or parent).count(_ADDED) == 1
+    assert (instructions["helper"] or parent).count(_SECTIONS[setting]) == 1
     assert instructions["own"] == "Do this."
