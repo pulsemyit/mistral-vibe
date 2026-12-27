@@ -360,6 +360,26 @@ async def test_open_choices_are_settled_once_after_work(
         assert following.startswith(sent[:-1])
 
 
+def test_an_open_choice_goes_to_the_reading_that_gives_everything_an_effect() -> None:
+    note = Reminders(open_choices=True).note
+
+    # The words first, then the reading, and the work is kept only after both.
+    steps = [
+        "follow the exact words that settle it",
+        "If no words do, prefer the reading under which every given rule and value"
+        " has an effect",
+        "needs words that support it",
+        "What the text itself sets aside stays aside",
+        "If the choice is still open, keep your work and state the assumption",
+        "Change your work, and check it again, only where this calls for",
+        "do not add anything that was not asked for",
+    ]
+    places = [note.find(step) for step in steps]
+    assert -1 not in places
+    assert places == sorted(places)
+    assert "every given rule" not in Reminders(verification=True).note
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("settle", [None, False])
 @pytest.mark.parametrize("work", _WORK)
