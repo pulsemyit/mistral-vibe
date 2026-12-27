@@ -1846,6 +1846,16 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
     api_retry_max_elapsed_time: Annotated[float, WithReplaceMerge()] = (
         DEFAULT_API_RETRY_MAX_ELAPSED_TIME
     )
+    api_retry_long_replies: Annotated[bool, WithReplaceMerge()] = Field(
+        default=False,
+        description=(
+            "Retry a reply whose connection drops after it streamed for longer "
+            "than api_retry_max_elapsed_time: that budget then counts from the "
+            "first failure, without the time spent receiving replies. Past the "
+            "budget, at most two more cut-off replies are retried per model "
+            "call, since each one is paid for. Unified harness only."
+        ),
+    )
     max_goal_token_budget: Annotated[int | None, WithReplaceMerge()] = Field(
         default=None,
         gt=0,

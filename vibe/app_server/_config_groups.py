@@ -137,6 +137,7 @@ SETTING_GROUPS: tuple[tuple[str, str, frozenset[str]], ...] = (
         frozenset({
             "api_timeout",
             "api_retry_max_elapsed_time",
+            "api_retry_long_replies",
             "api_stream_idle_timeout",
             "enable_system_trust_store",
             "client_cert",

@@ -523,8 +523,13 @@ class LocalRuntimeAdapterConfig:
     # call is a long silence that a short limit cannot tell apart from a stall.
     stream_idle_timeout_s: float | None = STREAM_IDLE_SECONDS
     # Seconds the computer is awake that a model call may spend retrying, counted
-    # from the first failure after the computer last slept.
+    # from the start of the call, or from the first failure after the computer
+    # last slept.
     retry_max_elapsed_time_s: float = 300.0
+    # Counts that budget from the first failure instead, without the time spent
+    # receiving responses, so a reply that streamed for longer than the budget is
+    # retried when its connection drops. ``call_with_retries`` bounds how often.
+    retry_long_replies: bool = False
     # How old a model call may get, asleep time included, before a sleep of the
     # computer stops restarting ``retry_max_elapsed_time_s``: a turn survives a
     # night with the lid closed, not a week.
@@ -835,6 +840,7 @@ _LOCAL_RUNTIME_ADAPTER_BEHAVIOR_FIELDS = frozenset({
     "timeout_s",
     "stream_idle_timeout_s",
     "retry_max_elapsed_time_s",
+    "retry_long_replies",
     "retry_max_time_with_sleep_s",
     "credential_wait_s",
     "enable_system_trust_store",

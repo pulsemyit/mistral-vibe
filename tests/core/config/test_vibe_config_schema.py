@@ -152,6 +152,10 @@ def test_stream_idle_timeout_defaults_to_300_seconds_and_is_never_negative() -> 
         VibeConfigSchema(api_stream_idle_timeout=-1.0)
 
 
+def test_long_reply_retries_default_off() -> None:
+    assert VibeConfigSchema().api_retry_long_replies is False
+
+
 def test_compaction_and_output_limits_default_on() -> None:
     config = VibeConfigSchema()
     assert config.compaction_reasoning_limit_tokens == 32_000

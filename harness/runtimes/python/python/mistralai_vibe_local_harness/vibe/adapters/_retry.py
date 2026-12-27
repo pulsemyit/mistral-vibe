@@ -73,10 +73,16 @@ class ProviderAttempt:
 
     accepted: bool = False
     usage: RustTokenUsage | None = None
+    _accepted_at_s: float = 0.0
 
     def accept(self) -> None:
         """Record that the provider accepted the request with a success status."""
         self.accepted = True
+        self._accepted_at_s = time.monotonic()
+
+    def received_s(self) -> float:
+        """How long the attempt has been receiving its response, 0 before it starts."""
+        return time.monotonic() - self._accepted_at_s if self.accepted else 0.0
 
     def report_usage(self, usage: RustTokenUsage) -> None:
         """Keep the measured usage reported by this provider attempt."""
@@ -89,6 +95,7 @@ async def call_with_retries[T](
     max_elapsed_time_s: float,
     max_time_with_sleep_s: float,
     notices: RetryNotices,
+    retry_long_replies: bool = False,
     completion_budget: SharedCompletionBudget | None = None,
     pricing: CompletionPricing | None = None,
 ) -> T:
@@ -100,8 +107,15 @@ async def call_with_retries[T](
     an attempt the provider said would fail is not worth making early. A budget
     of zero disables retries.
 
-    The budget counts awake time from the first failure after the machine last
-    slept. A laptop asleep with its lid closed still wakes for a minute now and
+    The budget counts awake time from the start of the call, or from the first
+    failure after the machine last slept. So by default a reply that streamed for
+    longer than the budget is not retried when its connection drops. With
+    ``retry_long_replies``, the budget counts from the first failure and leaves
+    out the time spent receiving responses. Each of those responses is paid for,
+    so once the default count is past the budget, at most
+    ``_MAX_LATE_REPLY_RETRIES`` more failed responses are retried.
+
+    A laptop asleep with its lid closed still wakes for a minute now and
     then, often with no network: an attempt made then fails, and the next one
     the machine sleeps through dies with its connection. Those attempts would
     spend the budget hours before the user is back, so a sleep restarts it,
@@ -128,6 +142,7 @@ async def call_with_retries[T](
     retry_attempt = 0
     unusable_tool_call_retries = 0
     empty_response_retries = 0
+    late_reply_retries = 0
     while True:
         provider_attempt = ProviderAttempt()
         try:
@@ -143,6 +158,7 @@ async def call_with_retries[T](
                 )
             if not failure.retryable:
                 raise
+            since_wake.record_failure(provider_attempt.received_s())
             since_wake.restart_if_the_machine_slept()
             stalls_spent = failure.stalled and not should_retry_stall(
                 since_wake.stall_retries
@@ -166,7 +182,14 @@ async def call_with_retries[T](
             budget_spent = since_wake.elapsed_s() + wait_s > max_elapsed_time_s
             stall_exempt = failure.stalled and max_elapsed_time_s > 0
             if budget_spent and not stall_exempt:
-                raise
+                if not retry_long_replies or max_elapsed_time_s <= 0:
+                    raise
+                if since_wake.waited_s() + wait_s > max_elapsed_time_s:
+                    raise
+                if provider_attempt.accepted:
+                    if late_reply_retries >= _MAX_LATE_REPLY_RETRIES:
+                        raise
+                    late_reply_retries += 1
             delay_s = min(wait_s, _MAX_RETRY_DELAY_S)
             if failure.stalled:
                 since_wake.stall_retries += 1
@@ -200,11 +223,26 @@ class _SinceWake:
         self._started = time.monotonic()
         self._asleep_s = _seconds_asleep()
         self._restarts_until_s = self._started + self._asleep_s + max_time_with_sleep_s
+        self._first_failure: float | None = None
+        self._received_s = 0.0
         self.retries = 0
         self.stall_retries = 0
 
     def elapsed_s(self) -> float:
         return time.monotonic() - self._started
+
+    def record_failure(self, received_s: float) -> None:
+        """Note a failed attempt that spent ``received_s`` receiving its response."""
+        if self._first_failure is None:
+            self._first_failure = time.monotonic()
+        else:
+            self._received_s += received_s
+
+    def waited_s(self) -> float:
+        """The time since the first failure, without the time spent receiving responses."""
+        if self._first_failure is None:
+            return 0.0
+        return time.monotonic() - self._first_failure - self._received_s
 
     def restart_if_the_machine_slept(self) -> None:
         asleep_before_s, self._asleep_s = self._asleep_s, _seconds_asleep()
@@ -216,6 +254,8 @@ class _SinceWake:
             "Restarting the model retry budget: the machine slept %.0fs", slept_s
         )
         self._started = now
+        self._first_failure = now
+        self._received_s = 0.0
         self.retries = 0
         self.stall_retries = 0
 
@@ -287,6 +327,8 @@ _MIN_SLEEP_S = 1.0
 _MAX_UNUSABLE_TOOL_CALL_RETRIES = 1
 # Matches the target runtime's default stream_retries for an empty reply.
 _MAX_EMPTY_RESPONSE_RETRIES = 2
+# With the first attempt, a call pays for at most three long replies.
+_MAX_LATE_REPLY_RETRIES = 2
 # The backoff reaches its maximum long before this exponent; the cap keeps a
 # large retry budget from overflowing the power.
 _MAX_BACKOFF_EXPONENT = 16
