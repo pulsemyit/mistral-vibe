@@ -1428,6 +1428,15 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
             " not follow. Guidance only: nothing is blocked."
         ),
     )
+    prefer_effective_readings: Annotated[bool, WithReplaceMerge()] = Field(
+        default=False,
+        description=(
+            "Ask the agent, in its system prompt, when a passage of your request, or"
+            " of a document it points to, can be read in two ways and no words settle"
+            " it, to take the reading that gives every rule and value an effect, and"
+            " to tell you the assumption it made. Guidance only: nothing is checked."
+        ),
+    )
     show_elapsed_time: Annotated[bool, WithReplaceMerge()] = Field(
         default=False,
         description=(

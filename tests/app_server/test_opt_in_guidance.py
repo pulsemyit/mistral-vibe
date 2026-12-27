@@ -1,5 +1,6 @@
 """The settings that each add one section to the system message:
-``protect_running_services`` and ``follow_written_rules``.
+``protect_running_services``, ``follow_written_rules`` and
+``prefer_effective_readings``.
 """
 
 from __future__ import annotations
@@ -13,8 +14,10 @@ import tomli_w
 pytest.importorskip("mistralai_vibe_local_harness.vibe")
 
 from tests.conftest import build_test_vibe_config, get_base_config
+from vibe.app_server import _runtime
 from vibe.app_server._process_services import ProcessServices
 from vibe.app_server._runtime import (
+    _EFFECTIVE_READINGS_INSTRUCTIONS,
     _RUNNING_SERVICES_INSTRUCTIONS,
     _WRITTEN_RULES_INSTRUCTIONS,
     HarnessProcess,
@@ -27,10 +30,12 @@ from vibe.app_server._unified_harness_backend_adapter import (
 from vibe.app_server._workspace_assets import WorkspaceAssetsCache
 from vibe.app_server.protocol import SessionOptions
 from vibe.core.config.harness_files import HarnessFilesManager
+from vibe.core.config.vibe_schema import VibeConfigSchema
 
 _SECTIONS = {
     "protect_running_services": f"\n\n{_RUNNING_SERVICES_INSTRUCTIONS}",
     "follow_written_rules": f"\n\n{_WRITTEN_RULES_INSTRUCTIONS}",
+    "prefer_effective_readings": f"\n\n{_EFFECTIVE_READINGS_INSTRUCTIONS}",
 }
 _each_setting = pytest.mark.parametrize("setting", _SECTIONS)
 
@@ -116,9 +121,36 @@ def test_sessions_that_share_a_prompt_cache_keep_their_own_setting(
         return [name for name, section in _SECTIONS.items() if section in text]
 
     assert added(**dict.fromkeys(_SECTIONS, True)) == list(_SECTIONS)
+    both = ["follow_written_rules", "prefer_effective_readings"]
+    assert added(**dict.fromkeys(both, True)) == both
     for name in _SECTIONS:
         assert added(**{name: True}) == [name]
     assert added() == []
+
+
+@_each_setting
+def test_the_setting_is_off_by_default_and_documented(setting: str) -> None:
+    assert VibeConfigSchema.model_fields[setting].default is False
+    root = Path(_runtime.__file__).parents[1]
+    skill = root / "plugins/builtins/vibe/skills/vibe/SKILL.md"
+    assert f"\n{setting} = false " in skill.read_text(encoding="utf-8")
+
+
+def test_a_reading_that_leaves_something_unused_bears_the_burden_of_proof() -> None:
+    section = " ".join(_EFFECTIVE_READINGS_INSTRUCTIONS.split())
+    steps = [
+        "first look for the words that settle it",
+        "every given rule and value has an effect",
+        "the burden of proof is on the reading that leaves one without effect",
+        "finding no words that ask to use it is not enough",
+        "What the text itself sets aside stays aside",
+        # So that ``follow_written_rules`` agrees: a data field is not a rule.
+        "neither makes it a rule nor calls for an output that was not requested",
+        "state the assumption you made",
+    ]
+    places = [section.find(step) for step in steps]
+    assert -1 not in places
+    assert places == sorted(places)
 
 
 @pytest.mark.asyncio

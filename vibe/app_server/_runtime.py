@@ -509,6 +509,20 @@ try it instead of dismissing it, and loosen a check that fails only if a \
 written rule shows that the check is wrong. In your final answer, tell the user \
 each rule you did not follow, and why."""
 
+# The ``prefer_effective_readings`` setting. It only chooses between two readings
+# of one passage: like the section above, it ranks no text.
+_EFFECTIVE_READINGS_INSTRUCTIONS = """\
+## Passages that read two ways
+
+When a passage of the request, or of a document it points to, can be read in \
+two ways, first look for the words that settle it. If there are none, take the \
+reading under which every given rule and value has an effect: the burden of \
+proof is on the reading that leaves one without effect, which needs words that \
+support it, and finding no words that ask to use it is not enough. What the \
+text itself sets aside stays aside, and giving a value its effect neither makes \
+it a rule nor calls for an output that was not requested. In your final answer, \
+state the assumption you made."""
+
 _DESKTOP_FILE_LINK_INSTRUCTIONS = """\
 ## Local Desktop file references
 
@@ -635,6 +649,7 @@ def _opt_in_guidance(config: VibeConfigSchema) -> tuple[str, ...]:
         for enabled, section in (
             (config.protect_running_services, _RUNNING_SERVICES_INSTRUCTIONS),
             (config.follow_written_rules, _WRITTEN_RULES_INSTRUCTIONS),
+            (config.prefer_effective_readings, _EFFECTIVE_READINGS_INSTRUCTIONS),
         )
         if enabled
     )
