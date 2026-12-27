@@ -21,6 +21,10 @@ prove: a passage that reads two ways, given data or a rule left unused, a case
 not covered. Those whose quote is found go to the agent once per Turn, for it
 to settle. Every review's texts are kept for the run's export.
 
+The reviewer is told, in notes added after its context, when its model calls or
+its time run short. An answer without a report, as when a limit cut it off, gets
+one more model call to give it.
+
 The reviewer has no file editing tool, but its shell can still write. The files
 the main agent wrote with its own tools are put back if a review altered them;
 other files it alters are not.
@@ -33,7 +37,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import islice
 import os
@@ -41,7 +45,7 @@ from pathlib import Path
 import re
 import stat
 import time
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 import weakref
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -66,7 +70,11 @@ from mistralai_vibe_local_harness.vibe import (
     HookContext,
     HookHandlers,
 )
-from vibe.app_server._session_backend_port import SessionBackend, SessionLifecycleResult
+from vibe.app_server._session_backend_port import (
+    SessionBackend,
+    SessionBackendEvent,
+    SessionLifecycleResult,
+)
 from vibe.app_server._session_spawn import SessionSettings
 from vibe.app_server.events import (
     CallbackRequested,
@@ -94,8 +102,10 @@ from vibe.app_server.protocol import (
     SessionKind,
     SessionOptions,
     SessionReadParams,
+    SessionSettingsUpdateParams,
     SessionStartParams,
     SubagentUsage,
+    TurnInterruptParams,
     TurnStartParams,
 )
 from vibe.core.tools.builtins._shell_literal_words import decoded_word
@@ -115,6 +125,14 @@ MAX_SEND_BACKS = 2
 MAX_REVIEWER_MODEL_CALLS = 25
 REVIEW_TIMEOUT_SECONDS = 900.0
 _DELETE_WAIT_SECONDS = 15.0
+# The reviewer is warned, then asked to answer, when this many model calls are left.
+_WARNING_CALLS_LEFT = 5
+_ANSWER_CALLS_LEFT = 2
+# The same, for the share of its time that is left.
+_WARNING_TIME_LEFT = 1 / 3
+_ANSWER_TIME_LEFT = 1 / 5
+# Its checks are interrupted this long before the time limit, for it to answer.
+_ANSWER_SECONDS = 90.0
 
 # A fix, its check and the answer.
 _MIN_MODEL_CALLS_LEFT = 3
@@ -197,7 +215,9 @@ Do not change the work: do not edit, move or delete any file of the project, do 
 not install anything, do not send or write anything to a service or a database, \
 and do not stop or restart a process you did not start. Write what you need for your checks in a new temporary folder outside the \
 project. You have few steps and little time: check what matters most, then \
-answer.
+answer. When there are many cases, check a sample of them first. If something \
+that matters is left unchecked, say so in a remark that starts with "Not \
+checked:".
 
 A defect needs all of: a requirement copied word for word from the user's \
 messages, or from such a document with its path as "source", the exact command \
@@ -244,6 +264,18 @@ _POINTS_INTRO = (
     f" Vibe saw change, raised the open points below. {_POINTS} Then give your"
     " complete final answer."
 )
+
+_RUNNING_SHORT_NOTE = (
+    "{calls} model calls and about {minutes} minutes are left for this review."
+    " Finish the checks that matter most, then answer."
+)
+
+_ANSWER_NOTE = (
+    "Answer now: end with your JSON object and use no more tools. Report only the"
+    " defects you have already proven, and say in a remark what you did not check."
+)
+# Added to it with ``result_review_open_points``.
+_ANSWER_OPEN_POINTS = ' Give your "open_points" too.'
 
 
 class _Report(BaseModel):
@@ -298,6 +330,10 @@ class ReviewedSession(Protocol):
 
     async def extend_turn(self, turn_id: str, note: str) -> bool:
         """Keep the Turn going with a model-only note; False when it cannot."""
+        ...
+
+    async def add_context(self, turn_id: str, note: str) -> bool:
+        """Add a model-only note the Turn's next model call reads."""
         ...
 
     def tell_user(self, message: str, *, level: str = "info") -> None: ...
@@ -431,11 +467,27 @@ class _TurnState:
     kept: dict[Path, _KeptFile] = field(default_factory=dict)
 
 
+@dataclass(slots=True)
+class _Reviewer:
+    """An open reviewer Session."""
+
+    session: ReviewedSession
+    ends: float
+    """When its time is up, on the monotonic clock."""
+    open_points: bool = False
+    commands: list[str] = field(default_factory=list)
+    stats: AgentStatsSnapshot = field(default_factory=AgentStatsSnapshot)
+    calls: int = 0
+    # The messages of its latest model call that used a tool.
+    seen: tuple[object, ...] = ()
+    # 0, then 1 once warned, then 2 once asked to answer.
+    told: int = 0
+
+
 _SESSIONS: weakref.WeakValueDictionary[str, ResultReview] = (
     weakref.WeakValueDictionary()
 )
-# The commands each open reviewer Session ran.
-_REVIEWER_COMMANDS: dict[str, list[str]] = {}
+_REVIEWERS: dict[str, _Reviewer] = {}
 
 
 class ResultReview:
@@ -606,19 +658,30 @@ class ResultReview:
                 title="Result review",
             )
         )
-        reviewer = started.backend
-        commands = _REVIEWER_COMMANDS.setdefault(reviewer.session_id, [])
+        backend = started.backend
+        reviewer = _Reviewer(
+            cast(ReviewedSession, backend),
+            time.monotonic() + REVIEW_TIMEOUT_SECONDS,
+            subject.open_points,
+        )
+        _REVIEWERS[backend.session_id] = reviewer
         try:
-            return await self._reviewer_answer(reviewer, subject, brief), commands
+            answer = await self._reviewer_answer(backend, reviewer, subject, brief)
+            return answer, reviewer.commands
         finally:
-            _REVIEWER_COMMANDS.pop(reviewer.session_id, None)
-            await self._delete(reviewer.session_id)
+            _REVIEWERS.pop(backend.session_id, None)
+            await self._delete(backend.session_id)
 
     async def _reviewer_answer(
-        self, reviewer: SessionBackend, subject: ReviewSubject, brief: str
+        self,
+        backend: SessionBackend,
+        reviewer: _Reviewer,
+        subject: ReviewSubject,
+        brief: str,
     ) -> str:
-        session_id = reviewer.session_id
-        written = await reviewer.write_model_config(
+        """The reviewer's report, asked for once more if it gave none."""
+        session_id = backend.session_id
+        written = await backend.write_model_config(
             ModelConfigWriteParams(
                 session_id=session_id,
                 model_alias=subject.settings.model,
@@ -628,53 +691,22 @@ class ResultReview:
         )
         if written.response.rejected or written.response.failures:
             raise RuntimeError("the reviewer cannot run on the session's model")
-        subscription = await reviewer.subscribe(
-            SessionReadParams(session_id=session_id)
-        )
-        stats = AgentStatsSnapshot()
-        answer = ""
+        subscription = await backend.subscribe(SessionReadParams(session_id=session_id))
+        stop_at = reviewer.ends - min(_ANSWER_SECONDS, REVIEW_TIMEOUT_SECONDS / 2)
         try:
-            await reviewer.start_turn(
-                TurnStartParams(
-                    session_id=session_id, message=[TextContentBlock(text=brief)]
-                )
+            answer = await _reviewer_turn(
+                backend, reviewer, subscription.events, brief, stop_at
             )
-            async for item in subscription.events:
-                match item.event:
-                    case (
-                        HistoryEntryAdded(
-                            entry=PublicMessageEntry(role="assistant") as entry
-                        )
-                        | HistoryEntryUpdated(
-                            entry=PublicMessageEntry(role="assistant") as entry
-                        )
-                    ):
-                        answer = entry.text
-                    case StatsUpdated(params=params):
-                        stats = params.stats
-                    case CallbackRequested(callback=callback):
-                        # No one watches this Session: what it may not do on its
-                        # own, it does not do.
-                        await reviewer.respond_to_callback(
-                            CallbackResultParams(
-                                session_id=callback.session_id,
-                                result=CallbackResult(
-                                    callback_id=callback.callback_id,
-                                    error=CallbackResultError(
-                                        message="A review cannot ask for approval"
-                                    ),
-                                ),
-                            )
-                        )
-                    case TurnCompleted(turn=turn) if turn.session_id == session_id:
-                        if turn.status != "completed":
-                            raise RuntimeError(f"the reviewer's turn {turn.status}")
-                        return answer
-                    case _:
-                        pass
-            raise RuntimeError("the reviewer's events ended before its turn")
+            if _holds_report(answer):
+                return answer
+            await backend.update_settings(
+                SessionSettingsUpdateParams(session_id=session_id, max_turns=1)
+            )
+            return await _reviewer_turn(
+                backend, reviewer, subscription.events, _answer_note(reviewer)
+            )
         finally:
-            self._count(stats)
+            self._count(reviewer.stats)
             aclose = getattr(subscription.events, "aclose", None)
             if aclose is not None:
                 await aclose()
@@ -710,6 +742,112 @@ class ResultReview:
             output_price_per_million=stats.output_price_per_million,
             cached_input_price_per_million=stats.cached_input_price_per_million,
         )
+
+
+async def _reviewer_turn(
+    backend: SessionBackend,
+    reviewer: _Reviewer,
+    events: AsyncIterator[SessionBackendEvent],
+    message: str,
+    stop_at: float | None = None,
+) -> str:
+    """The reviewer's last message of a Turn that starts with ``message``.
+
+    The Turn is interrupted at ``stop_at``.
+    """
+    session_id = backend.session_id
+    started = await backend.start_turn(
+        TurnStartParams(session_id=session_id, message=[TextContentBlock(text=message)])
+    )
+    turn_id = started.response.turn.id
+    interrupted = False
+
+    async def interrupt(at: float) -> None:
+        nonlocal interrupted
+        await asyncio.sleep(max(0.0, at - time.monotonic()))
+        interrupted = True
+        try:
+            result = await backend.interrupt_turn(
+                TurnInterruptParams(session_id=session_id, expected_turn_id=turn_id)
+            )
+            if result.after_response is not None:
+                result.after_response()
+        except Exception as exc:
+            logger.warning("Could not interrupt a review", exc_info=exc)
+
+    stopper = None if stop_at is None else asyncio.create_task(interrupt(stop_at))
+    answer = ""
+    try:
+        async for item in events:
+            match item.event:
+                case (
+                    HistoryEntryAdded(
+                        entry=PublicMessageEntry(role="assistant") as entry
+                    )
+                    | HistoryEntryUpdated(
+                        entry=PublicMessageEntry(role="assistant") as entry
+                    )
+                ):
+                    answer = entry.text
+                case StatsUpdated(params=params):
+                    reviewer.stats = params.stats
+                case CallbackRequested(callback=callback):
+                    # No one watches this Session: what it may not do on its
+                    # own, it does not do.
+                    await backend.respond_to_callback(
+                        CallbackResultParams(
+                            session_id=callback.session_id,
+                            result=CallbackResult(
+                                callback_id=callback.callback_id,
+                                error=CallbackResultError(
+                                    message="A review cannot ask for approval"
+                                ),
+                            ),
+                        )
+                    )
+                case TurnCompleted(turn=turn) if turn.id == turn_id:
+                    if turn.status != "completed" and not interrupted:
+                        raise RuntimeError(f"the reviewer's turn {turn.status}")
+                    return answer
+                case _:
+                    pass
+        raise RuntimeError("the reviewer's events ended before its turn")
+    finally:
+        if stopper is not None:
+            stopper.cancel()
+
+
+def _answer_note(reviewer: _Reviewer) -> str:
+    """What asks the reviewer for its report now."""
+    return _ANSWER_NOTE + (_ANSWER_OPEN_POINTS if reviewer.open_points else "")
+
+
+async def _tell_reviewer(reviewer: _Reviewer, context: HookContext) -> None:
+    """Note, after a tool result, that the reviewer's calls or time run short.
+
+    The note is added at the end of its context, so what it already read stays.
+    """
+    # One model call may run several tools: they see the same messages.
+    if context.messages != reviewer.seen:
+        reviewer.seen = context.messages
+        reviewer.calls += 1
+    calls = MAX_REVIEWER_MODEL_CALLS - reviewer.calls
+    seconds = reviewer.ends - time.monotonic()
+    share = seconds / REVIEW_TIMEOUT_SECONDS
+    if calls <= _ANSWER_CALLS_LEFT or share <= _ANSWER_TIME_LEFT:
+        level, note = 2, _answer_note(reviewer)
+    elif calls <= _WARNING_CALLS_LEFT or share <= _WARNING_TIME_LEFT:
+        minutes = max(1, round(seconds / 60))
+        level = 1
+        note = _RUNNING_SHORT_NOTE.format(calls=calls, minutes=minutes)
+    else:
+        return
+    if level <= reviewer.told:
+        return
+    reviewer.told = level
+    await reviewer.session.add_context(
+        context.turn_id or "", f"<{VIBE_WARNING_TAG}>{note}</{VIBE_WARNING_TAG}>"
+    )
 
 
 def _affordable(context: HookContext) -> bool:
@@ -858,6 +996,14 @@ def parse_report(answer: str) -> ReviewReport:
         return ReviewReport.model_validate_json(answer[start : end + 1])
     except ValidationError as error:
         raise ValueError("the review does not have the expected shape") from error
+
+
+def _holds_report(answer: str) -> bool:
+    try:
+        parse_report(answer)
+    except ValueError:
+        return False
+    return True
 
 
 def _is_reproduced(defect: ReportedDefect, commands: Sequence[str]) -> bool:
@@ -1085,6 +1231,11 @@ def result_review_hook_handlers() -> HookHandlers:
                 context,
                 succeeded=isinstance(hook_input.tool_result, RustToolSuccessResult),
             )
+        if (reviewer := _REVIEWERS.get(context.session_id)) is not None:
+            try:
+                await _tell_reviewer(reviewer, context)
+            except Exception as exc:
+                logger.warning("Could not tell the reviewer its limits", exc_info=exc)
         return RustPostToolCallHookResult(
             output=RustPostToolCallOutput(tool_result=hook_input.tool_result)
         )
@@ -1093,7 +1244,7 @@ def result_review_hook_handlers() -> HookHandlers:
         _hook_input: RustCompletionHookInput, context: HookContext
     ) -> RustPostAgentTurnHookResult:
         session = _SESSIONS.get(context.session_id)
-        if session is not None and context.session_id not in _REVIEWER_COMMANDS:
+        if session is not None and context.session_id not in _REVIEWERS:
             try:
                 await session.review_answer(context)
             except Exception as exc:
@@ -1113,10 +1264,10 @@ def result_review_hook_handlers() -> HookHandlers:
 def _record_call(
     call: RustRuntimeBuiltinToolCall, context: HookContext, *, succeeded: bool
 ) -> None:
-    if (commands := _REVIEWER_COMMANDS.get(context.session_id)) is not None:
+    if (reviewer := _REVIEWERS.get(context.session_id)) is not None:
         command = call.arguments.get("command")
         if call.name == _BASH_TOOL_NAME and isinstance(command, str):
-            commands.append(command)
+            reviewer.commands.append(command)
         return
     # A subagent's changes are its root's.
     session = _SESSIONS.get(context.parent_session_id or context.session_id)

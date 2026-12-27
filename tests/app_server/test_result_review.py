@@ -469,9 +469,9 @@ async def test_a_write_to_a_database_is_reviewed_without_a_changed_file(
 @pytest.mark.parametrize(
     ("reviewer", "seconds"),
     [
-        pytest.param(["looks good to me"], 900.0, id="unreadable"),
+        pytest.param(["looks good to me", "it is fine"], 900.0, id="unreadable"),
         pytest.param([RuntimeError("boom")], 900.0, id="model-error"),
-        pytest.param([_bash("sleep 30"), _CLEAN], 3.0, id="too-long"),
+        pytest.param([_bash("sleep 30"), _bash("sleep 30")], 6.0, id="too-long"),
     ],
 )
 async def test_a_failed_review_ends_the_turn_normally(
@@ -494,6 +494,156 @@ async def test_a_failed_review_ends_the_turn_normally(
     assert len(run.listed) <= 1
 
 
+_RUNNING_SHORT = "are left for this review"
+_ANSWER_NOW = "Answer now: end with your JSON object"
+
+
+@pytest.mark.asyncio
+async def test_a_reviewer_short_of_calls_is_told_after_what_it_read(
+    tmp_path: Path, process_services: ProcessServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_result_review, "MAX_REVIEWER_MODEL_CALLS", 7)
+    model = _Model([_write("out.txt", "1.23"), "done"], [*[_bash(_CHECK)] * 5, _CLEAN])
+
+    run = await _run_turn(tmp_path, process_services, monkeypatch, model)
+
+    seen = model.reviewer_saw
+    assert len(seen) == 6
+    assert [_RUNNING_SHORT in call for call in seen] == [False] * 2 + [True] * 4
+    assert [_ANSWER_NOW in call for call in seen] == [False] * 5 + [True]
+    assert "5 model calls" in seen[2]
+    # Each note once, and nothing already sent changes.
+    assert (seen[-1].count(_RUNNING_SHORT), seen[-1].count(_ANSWER_NOW)) == (1, 1)
+    assert all(
+        later.startswith(call[:-1]) for call, later in zip(seen, seen[1:], strict=False)
+    )
+    review = run.read.result_review
+    assert review is not None
+    assert (review.reviews, review.failed, review.steps) == (1, 0, 6)
+
+
+@pytest.mark.asyncio
+async def test_a_reviewer_cut_off_by_its_limit_is_asked_for_its_report(
+    tmp_path: Path, process_services: ProcessServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_result_review, "MAX_REVIEWER_MODEL_CALLS", 3)
+    model = _Model(
+        [_write("out.txt", "1.23456"), "done", _write("out.txt", "1.23"), "fixed"],
+        [*[_bash(_CHECK)] * 3, _report(), _CLEAN],
+    )
+
+    run = await _run_turn(tmp_path, process_services, monkeypatch, model)
+
+    assert run.answers == ["done", "fixed"]
+    assert _ANSWER_NOW in model.reviewer_saw[3]
+    review = run.read.result_review
+    assert review is not None
+    assert (review.reviews, review.sent_back, review.failed) == (2, 1, 0)
+    assert review.steps == 5
+
+
+@pytest.mark.asyncio
+async def test_a_report_is_asked_for_once_with_one_call(
+    tmp_path: Path, process_services: ProcessServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_result_review, "MAX_REVIEWER_MODEL_CALLS", 2)
+    # The call that asks for the report runs a tool too: no other follows.
+    model = _Model([_write("out.txt", "1.23"), "done"], [*[_bash(_CHECK)] * 3, _CLEAN])
+
+    run = await _run_turn(tmp_path, process_services, monkeypatch, model)
+
+    assert run.answers == ["done"]
+    assert len(model.reviewer_saw) == 3
+    review = run.read.result_review
+    assert review is not None
+    assert (review.reviews, review.failed) == (1, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("open_points", [True, False])
+async def test_a_report_asked_before_the_limit_keeps_the_open_points(
+    tmp_path: Path,
+    process_services: ProcessServices,
+    monkeypatch: pytest.MonkeyPatch,
+    open_points: bool,
+) -> None:
+    monkeypatch.setattr(_result_review, "MAX_REVIEWER_MODEL_CALLS", 3)
+    model = _Model(
+        [_write("out.txt", "1.23"), "done", "kept"],
+        [*[_bash(_CHECK)] * 3, _answer(_POINT)],
+    )
+
+    run = await _run_turn(
+        tmp_path, process_services, monkeypatch, model, open_points=open_points
+    )
+
+    # The note after a result, then the call that asks for the report.
+    for seen in model.reviewer_saw[2:]:
+        assert _ANSWER_NOW in seen
+        assert ("open_points" in seen.split(_ANSWER_NOW)[-1]) is open_points
+    assert run.answers == (["done", "kept"] if open_points else ["done"])
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_report_is_asked_for_again(
+    tmp_path: Path, process_services: ProcessServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = _Model([_write("out.txt", "1.23"), "done"], ["looks good to me", _CLEAN])
+
+    run = await _run_turn(tmp_path, process_services, monkeypatch, model)
+
+    assert len(model.reviewer_saw) == 2
+    review = run.read.result_review
+    assert review is not None
+    assert (review.reviews, review.failed) == (1, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_short_review_gets_no_note(
+    tmp_path: Path, process_services: ProcessServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = _Model([_write("out.txt", "1.23"), "done"], [_bash(_CHECK), _CLEAN])
+
+    await _run_turn(tmp_path, process_services, monkeypatch, model)
+
+    assert len(model.reviewer_saw) == 2
+    assert _RUNNING_SHORT not in model.reviewer_saw[-1]
+    assert _ANSWER_NOW not in model.reviewer_saw[-1]
+
+
+@pytest.mark.asyncio
+async def test_a_reviewer_short_of_time_is_told(
+    tmp_path: Path, process_services: ProcessServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_result_review, "_ANSWER_TIME_LEFT", 1.0)
+    model = _Model([_write("out.txt", "1.23"), "done"], [_bash(_CHECK), _CLEAN])
+
+    await _run_turn(tmp_path, process_services, monkeypatch, model)
+
+    assert _ANSWER_NOW not in model.reviewer_saw[0]
+    assert _ANSWER_NOW in model.reviewer_saw[1]
+
+
+@pytest.mark.asyncio
+async def test_a_check_still_running_near_the_time_limit_is_interrupted(
+    tmp_path: Path, process_services: ProcessServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_result_review, "REVIEW_TIMEOUT_SECONDS", 20.0)
+    monkeypatch.setattr(_result_review, "_ANSWER_SECONDS", 14.0)
+    model = _Model(
+        [_write("out.txt", "1.23456"), "done", _write("out.txt", "1.23"), "fixed"],
+        [_bash(_CHECK), _bash("sleep 30"), _report(), _CLEAN],
+    )
+
+    run = await _run_turn(tmp_path, process_services, monkeypatch, model)
+
+    assert run.answers == ["done", "fixed"]
+    assert _ANSWER_NOW in model.reviewer_saw[2]
+    review = run.read.result_review
+    assert review is not None
+    assert (review.sent_back, review.failed) == (1, 0)
+
+
 @pytest.mark.asyncio
 @pytest.mark.skipif(sys.platform != "linux", reason="reads /proc")
 @pytest.mark.parametrize("keep", ["false", "true"])
@@ -504,7 +654,7 @@ async def test_a_review_cut_off_leaves_no_session_and_no_command(
     keep: str,
 ) -> None:
     monkeypatch.setenv("VIBE_KEEP_TIMED_OUT_COMMANDS", keep)
-    monkeypatch.setattr(_result_review, "REVIEW_TIMEOUT_SECONDS", 6.0)
+    monkeypatch.setattr(_result_review, "REVIEW_TIMEOUT_SECONDS", 16.0)
     left_running = f"sleep 300 > /dev/null 2>&1 & echo $! > {tmp_path}/background.pid"
     waited_for = f"echo $$ > {tmp_path}/command.pid; sleep 300; true"
     model = _Model(

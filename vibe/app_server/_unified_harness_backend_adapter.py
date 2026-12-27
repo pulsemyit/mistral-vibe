@@ -15298,16 +15298,23 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
 
     async def extend_turn(self, turn_id: str, note: str) -> bool:
         """Keep the running turn ``turn_id`` going with ``note``, a hidden one."""
+        return await self._steer_note(turn_id, note, extend_turn=True)
+
+    async def add_context(self, turn_id: str, note: str) -> bool:
+        """Give the running turn ``turn_id`` a hidden note for its next model call."""
+        return await self._steer_note(turn_id, note, extend_turn=False)
+
+    async def _steer_note(self, turn_id: str, note: str, *, extend_turn: bool) -> bool:
         if self._closed or self._session.active_turn_id != turn_id:
             return False
         try:
             await harness_call(
                 self._commands.steer_context(
-                    self.session_id, turn_id, note, extend_turn=True
+                    self.session_id, turn_id, note, extend_turn=extend_turn
                 )
             )
         except SessionBackendError as exc:
-            logger.warning("Failed to send a review back", exc_info=exc)
+            logger.warning("Failed to send a review note", exc_info=exc)
             return False
         return True
 
