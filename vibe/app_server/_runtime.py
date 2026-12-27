@@ -480,6 +480,18 @@ _PROCESS_END_WAKE_INSTRUCTIONS = (
     " instruction to call `wait`."
 )
 
+# The ``protect_running_services`` setting. In the system instructions, which a
+# session keeps from turn to turn and a subagent inherits.
+_RUNNING_SERVICES_INSTRUCTIONS = """\
+## Services already running
+
+Only read from a service or database you did not start, and send it nothing \
+else but what the request requires: invalid input, load and trial writes go to \
+a copy you start yourself, on another port and with copied data. If you cannot \
+run a copy, read its code and logs instead. When the request is to test, load, \
+migrate or change that very service, do it there in full, without touching data \
+it does not concern."""
+
 _DESKTOP_FILE_LINK_INSTRUCTIONS = """\
 ## Local Desktop file references
 
@@ -599,6 +611,10 @@ def _with_process_lifecycle_guidance(text: str, release: bool, wake: bool) -> st
     return f"{text}\n\n{_PROCESS_END_WAKE_INSTRUCTIONS}" if wake else text
 
 
+def _with_running_services_guidance(text: str, *, protect: bool) -> str:
+    return f"{text}\n\n{_RUNNING_SERVICES_INSTRUCTIONS}" if protect else text
+
+
 def _build_unified_system_instructions(  # noqa: PLR0913 - one input per prompt section
     config: VibeConfigSchema,
     harness_files: HarnessFilesManager,
@@ -705,9 +721,14 @@ def _build_unified_system_instructions(  # noqa: PLR0913 - one input per prompt 
             if apply_shell_guidance
             else root_instructions
         )
-        text = with_kept_command_guidance(
-            _with_process_lifecycle_guidance(text, release_processes, process_end_wake),
-            keeps=keeps_timed_out_commands,
+        text = _with_running_services_guidance(
+            with_kept_command_guidance(
+                _with_process_lifecycle_guidance(
+                    text, release_processes, process_end_wake
+                ),
+                keeps=keeps_timed_out_commands,
+            ),
+            protect=config.protect_running_services,
         )
         if local_desktop:
             text = f"{text}\n\n{_DESKTOP_FILE_LINK_INSTRUCTIONS.strip()}"
@@ -741,6 +762,7 @@ def _build_unified_system_instructions(  # noqa: PLR0913 - one input per prompt 
             release_processes,
             keeps_timed_out_commands,
             todo_plan,
+            config.protect_running_services,
             extra,
             config.include_commit_signature,
             worktree_rule,

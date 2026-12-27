@@ -1402,6 +1402,15 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
             " replaces enable_verification_reminder. Read when a session opens."
         ),
     )
+    protect_running_services: Annotated[bool, WithReplaceMerge()] = Field(
+        default=False,
+        description=(
+            "Ask the agent, in its system prompt, to only read from a service it"
+            " did not start, beyond what the request requires, and to try invalid"
+            " input, load and writes on a copy it runs itself. Guidance only:"
+            " nothing is blocked."
+        ),
+    )
     experimental_minimal_harness_prompt: Annotated[bool, WithReplaceMerge()] = Field(
         default=False,
         description=(
