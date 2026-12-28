@@ -147,6 +147,19 @@ class ExperimentsConfig(BaseModel):
     client_key: str = "sdk-OE8yJgTXZY6tj"
 
 
+class StockPromptPart(StrEnum):
+    """A stock part ``experimental_minimal_harness_prompt`` drops from a session."""
+
+    GUIDANCE = auto()
+    """The guidance block the Harness Core opens the system prompt with."""
+
+    SURFACE = auto()
+    """The block that describes the client the text is displayed in."""
+
+    HELP = auto()
+    """The packaged Vibe and CLI self-help plugins."""
+
+
 class UtilityFeature(StrEnum):
     """A background feature with its own model; values are ``[utility_models]`` keys."""
 

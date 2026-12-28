@@ -23,7 +23,7 @@ from vibe.core.config import (
 )
 from vibe.core.config.layers.environment import EnvironmentLayer
 from vibe.core.config.layers.user import UserConfigLayer
-from vibe.core.config.models import ModelRequirement
+from vibe.core.config.models import ModelRequirement, StockPromptPart
 from vibe.core.config.orchestrator import ConfigOrchestrator
 from vibe.core.config.schema import MergeFieldMetadata
 from vibe.core.config.vibe_schema import VibeConfigSchema, outside_workdir_denied
@@ -150,6 +150,25 @@ def test_stream_idle_timeout_defaults_to_300_seconds_and_is_never_negative() -> 
     assert VibeConfigSchema().api_stream_idle_timeout == 300.0
     with pytest.raises(ValidationError):
         VibeConfigSchema(api_stream_idle_timeout=-1.0)
+
+
+def test_the_minimal_prompt_drops_the_stock_parts_it_is_not_asked_to_keep() -> None:
+    every_part = frozenset(StockPromptPart)
+    assert VibeConfigSchema().dropped_stock_parts == frozenset()
+    minimal = VibeConfigSchema(experimental_minimal_harness_prompt=True)
+    assert minimal.dropped_stock_parts == every_part
+
+    for part in StockPromptPart:
+        config = VibeConfigSchema.model_validate({
+            "experimental_minimal_harness_prompt": True,
+            "experimental_minimal_harness_keep": [part.value],
+        })
+        assert config.dropped_stock_parts == every_part - {part}
+
+    with pytest.raises(ValidationError, match="experimental_minimal_harness_keep"):
+        VibeConfigSchema.model_validate({
+            "experimental_minimal_harness_keep": ["surfaces"]
+        })
 
 
 def test_long_reply_retries_default_off() -> None:

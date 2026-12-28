@@ -34,6 +34,7 @@ from vibe.core.config import (
 )
 from vibe.core.config.harness_files import HarnessFilesManager
 from vibe.core.config.layers.model_catalog import ModelCatalogLayer
+from vibe.core.config.models import StockPromptPart
 from vibe.core.experiments import cache as experiments_cache
 from vibe.core.experiments.active import ExperimentName
 from vibe.core.experiments.models import EvalResponse
@@ -1193,6 +1194,15 @@ async def test_minimal_harness_prompt_omits_surface_block_through_the_cache(
     assert "### Surface: Vibe CLI" in off_prompt
     assert "### Surface: Vibe CLI" not in on_prompt
 
+    kept_cfg = await _config_with_growthbook(
+        {ExperimentName.MINIMAL_HARNESS_PROMPT.value: True},
+        overrides={"experimental_minimal_harness_keep": ["surface"]},
+    )
+    kept_prompt = runtime_module._build_unified_system_instructions(
+        kept_cfg, harness_files, cwd=tmp_path, surface="cli", workspace_assets=cache
+    )
+    assert kept_prompt == off_prompt
+
 
 def test_session_builtin_plugin_roots_drops_only_packaged_self_help_when_minimal(
     tmp_path: Path,
@@ -1211,11 +1221,8 @@ def test_session_builtin_plugin_roots_drops_only_packaged_self_help_when_minimal
         desktop_plugin_root,
     ]
 
-    assert (
-        session_builtin_plugin_roots(all_roots, minimal_harness_prompt=False)
-        == all_roots
-    )
-    assert session_builtin_plugin_roots(all_roots, minimal_harness_prompt=True) == [
+    assert session_builtin_plugin_roots(all_roots, omit_help=False) == all_roots
+    assert session_builtin_plugin_roots(all_roots, omit_help=True) == [
         desktop_plugin_root
     ]
 
@@ -1324,3 +1331,106 @@ async def test_minimal_harness_prompt_omits_stock_guidance_surface_and_self_help
     assert ("### Surface:" in request.system) is (not minimal)
     assert ("## Autonomy and initiative" in request.system) is (not minimal)
     assert ("vibe:vibe" in request.system) is (not minimal)
+
+
+def _write_settings(config_dir: Path, settings: dict[str, object]) -> None:
+    config_file = config_dir / "config.toml"
+    config = tomllib.loads(config_file.read_text(encoding="utf-8"))
+    config_file.write_text(tomli_w.dumps({**config, **settings}), encoding="utf-8")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "keep",
+    [[], ["guidance"], ["surface"], ["help"], ["guidance", "surface", "help"]],
+    ids=lambda keep: "+".join(keep) or "none",
+)
+async def test_the_minimal_prompt_keeps_only_the_stock_parts_asked_for(
+    tmp_path: Path,
+    config_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    process_services: ProcessServices,
+    keep: list[str],
+) -> None:
+    """*Prepare*: One folder, and settings that differ only in the minimal prompt
+    and the parts it keeps.
+    *Do*: Run one turn in a session of each, in the same process.
+    *Assert*: The request holds the parts kept and no other. Keeping all three
+    gives the stock prompt to the character, keeping none the minimal one, and
+    the list alone changes nothing.
+    """
+    pytest.importorskip("mistralai_vibe_local_harness.vibe")
+    monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
+    recording = _RecordingModel()
+    monkeypatch.setattr(EXECUTE_COMPLETION, recording)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    async def system_prompt(**settings: object) -> str:
+        _write_settings(config_dir, settings)
+        async with _client(process_services) as client:
+            session_id = await _start_session(client, workspace)
+            await _run_turn(client, session_id, "hi")
+        return recording.agent_requests[-1].system.replace(session_id, "<session>")
+
+    stock = await system_prompt()
+    list_alone = await system_prompt(experimental_minimal_harness_keep=keep)
+    kept = await system_prompt(experimental_minimal_harness_prompt=True)
+
+    assert list_alone == stock
+    assert ("## Autonomy and initiative" in kept) is ("guidance" in keep)
+    assert ("### Surface:" in kept) is ("surface" in keep)
+    assert ("vibe:vibe" in kept) is ("help" in keep)
+    minimal = await system_prompt(experimental_minimal_harness_keep=[])
+    assert (kept == minimal) is (not keep)
+    assert (kept == stock) is (len(keep) == len(StockPromptPart))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("keep", [[], ["surface"]])
+async def test_a_declared_subagent_keeps_the_same_stock_parts_as_its_session(
+    tmp_path: Path, config_dir: Path, process_services: ProcessServices, keep: list[str]
+) -> None:
+    pytest.importorskip("mistralai_vibe_local_harness.vibe")
+    from vibe.app_server._unified_harness_backend_adapter import UnifiedSessionSettings
+    from vibe.app_server.protocol import SessionOptions
+
+    _write_settings(
+        config_dir,
+        {
+            "experimental_minimal_harness_prompt": True,
+            "experimental_minimal_harness_keep": keep,
+        },
+    )
+    agents_dir = config_dir / "agents"
+    agents_dir.mkdir(exist_ok=True)
+    (agents_dir / "helper.toml").write_text(
+        'agent_type = "subagent"\ndescription = "Helper on the session model"\n',
+        encoding="utf-8",
+    )
+
+    process = HarnessProcess(services=process_services)
+    try:
+        context = await process.build_unified_session_context(
+            SessionOptions(cwd=str(tmp_path)), todo_plan=True
+        )
+        # The list is read when the session opens: a later change does not split it.
+        await context.config_orchestrator.set_field(
+            "/experimental_minimal_harness_keep", ["guidance"]
+        )
+        core_config = context.derive(UnifiedSessionSettings()).core_config
+        assert context.plugin_provider is not None
+        [helper] = [
+            profile
+            for profile in context.plugin_provider._project(
+                context.plugins
+            ).agent_profiles
+            if profile.agent_type == "helper"
+        ]
+    finally:
+        await process.close()
+
+    assert core_config.settings.prompts.guidance == "none"
+    assert ("### Surface:" in core_config.system_instructions) is bool(keep)
+    assert helper.instructions is not None
+    assert ("### Surface:" in helper.instructions) is bool(keep)

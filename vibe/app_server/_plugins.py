@@ -152,14 +152,14 @@ def packaged_cli_plugin_root() -> Path:
 
 
 def session_builtin_plugin_roots(
-    builtin_plugin_roots: Sequence[Path], *, minimal_harness_prompt: bool
+    builtin_plugin_roots: Sequence[Path], *, omit_help: bool
 ) -> list[Path]:
     """Built-in plugin roots for one session or picker query.
 
-    When ``minimal_harness_prompt`` is active, drop only the packaged Vibe/CLI
-    self-help roots so client-supplied feature plugin roots remain intact.
+    With ``omit_help``, drop only the packaged Vibe/CLI self-help roots so
+    client-supplied feature plugin roots remain intact.
     """
-    if not minimal_harness_prompt:
+    if not omit_help:
         return list(builtin_plugin_roots)
     excluded = {
         root.resolve()

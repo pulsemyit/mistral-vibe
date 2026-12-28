@@ -214,6 +214,7 @@ from vibe.core.config.builder import InvalidConfigError
 from vibe.core.config.harness_files import HarnessFilesManager
 from vibe.core.config.layers.admin import defines_provider, enforced_keys
 from vibe.core.config.layers.managed import local_managed_layer
+from vibe.core.config.models import StockPromptPart
 from vibe.core.config.orchestrator import ConfigOrchestrator
 from vibe.core.config.shell_timeouts import shell_max_timeout, shell_timeout_seconds
 from vibe.core.git.worktree import ManagedWorktree
@@ -715,7 +716,7 @@ def _build_unified_system_instructions(  # noqa: PLR0913 - one input per prompt 
     loadable_skills: Collection[str] = (),
     model: ModelConfig | None = None,
     apply_shell_guidance: bool = True,
-    minimal_harness_prompt: bool | None = None,
+    omit_surface: bool | None = None,
     workspace_assets: WorkspaceAssetsCache | None = None,
 ) -> str:
     """The session's system instructions.
@@ -734,6 +735,7 @@ def _build_unified_system_instructions(  # noqa: PLR0913 - one input per prompt 
     (used for declared subagents pinning their own ``active_model``).
     ``apply_shell_guidance`` can be disabled when the caller (e.g. declared
     subagent binding) applies ``with_shell_guidance`` itself.
+    ``omit_surface`` leaves the ``surface`` block out; ``None`` follows ``config``.
     """
     from mistralai_vibe_local_harness.vibe import (
         build_vibe_code_system_instructions,
@@ -762,10 +764,10 @@ def _build_unified_system_instructions(  # noqa: PLR0913 - one input per prompt 
         command_environment=command_environment,
         sandboxed=sandbox_workspace is not None,
     )
-    use_minimal_harness_prompt = (
-        config.experimental_minimal_harness_prompt
-        if minimal_harness_prompt is None
-        else minimal_harness_prompt
+    omit_surface = (
+        StockPromptPart.SURFACE in config.dropped_stock_parts
+        if omit_surface is None
+        else omit_surface
     )
 
     def build_base_instructions() -> str:
@@ -781,7 +783,7 @@ def _build_unified_system_instructions(  # noqa: PLR0913 - one input per prompt 
             behavior = f"{behavior}\n\n{model_prompt}"
         root_instructions = base or (
             behavior
-            if use_minimal_harness_prompt
+            if omit_surface
             else with_surface_instructions(
                 behavior,
                 variant=variant,
@@ -831,7 +833,7 @@ def _build_unified_system_instructions(  # noqa: PLR0913 - one input per prompt 
             surface,
             sorted_skills,
             config.experimental_enable_final_message_guidance,
-            use_minimal_harness_prompt,
+            omit_surface,
             background_processes,
             command_environment,
             apply_shell_guidance,
@@ -2272,8 +2274,8 @@ class HarnessProcess:
                 config_orchestrator=orchestrator,
                 builtin_plugin_roots=session_builtin_plugin_roots(
                     self._builtin_plugin_roots,
-                    minimal_harness_prompt=(
-                        orchestrator.config.experimental_minimal_harness_prompt
+                    omit_help=(
+                        StockPromptPart.HELP in orchestrator.config.dropped_stock_parts
                     ),
                 ),
                 credentials=self.credentials,
@@ -2969,7 +2971,8 @@ class HarnessProcess:
         surface = client_surface(entrypoint)
         # Read once when the session opens so surface, guidance, and plugins
         # stay atomic across any mid-session GrowthBook refresh.
-        minimal_harness_prompt = config.experimental_minimal_harness_prompt
+        dropped_stock_parts = config.dropped_stock_parts
+        omit_surface = StockPromptPart.SURFACE in dropped_stock_parts
 
         # A headless run or a session no one watches has no turn to show the plan in.
         run_confirmation = HeadlessRunConfirmation()
@@ -3023,7 +3026,7 @@ class HarnessProcess:
                 background_processes=current.enable_background_processes,
                 command_environment=command_environment_mode,
                 local_desktop=entrypoint == "desktop" and sandbox is None,
-                minimal_harness_prompt=minimal_harness_prompt,
+                omit_surface=omit_surface,
                 worktree_rule=may_leave_for_a_worktree
                 and not workspace_slot.moved
                 and enter_worktree_offered(
@@ -3065,7 +3068,7 @@ class HarnessProcess:
                     user_agent=mcp_agent,
                     client_info=mcp_client_info,
                     supported_parts=supported_plugin_parts,
-                    minimal_harness_prompt=minimal_harness_prompt,
+                    omit_help=StockPromptPart.HELP in dropped_stock_parts,
                     # Its plugins' stdio servers are discovered as the session
                     # starts them: with the client's variables and ``PATH``.
                     stdio_defaults=mcp_stdio_defaults(
@@ -3672,12 +3675,16 @@ class HarnessProcess:
                         todo_plan=plans_offered and TODO_TOOL_NAME in available_tools,
                         worktree_rule=worktree_rule,
                         orchestration=orchestration,
-                        minimal_harness_prompt=minimal_harness_prompt,
+                        omit_surface=omit_surface,
                         workspace_assets=self.services.workspace_assets,
                     ),
                     settings=RustHarnessSettings(
                         prompts=RustPromptSettings(
-                            guidance="none" if minimal_harness_prompt else "stock"
+                            guidance=(
+                                "none"
+                                if StockPromptPart.GUIDANCE in dropped_stock_parts
+                                else "stock"
+                            )
                         ),
                         turn=RustTurnSettings(
                             max_iterations=max_iterations,
@@ -4454,7 +4461,7 @@ class HarnessProcess:
         user_agent: str,
         client_info: MCPClientInfo | None,
         supported_parts: frozenset[UnsupportedPart] = frozenset(),
-        minimal_harness_prompt: bool = False,
+        omit_help: bool = False,
         stdio_defaults: MCPStdioDefaults | None = None,
     ) -> tuple[SessionPlugins, UnifiedPluginProvider, PluginMCPCatalog]:
         """The Host's own resolve, and the provider the Runtime binds through.
@@ -4489,7 +4496,7 @@ class HarnessProcess:
             session_config.config_orchestrator
         )
         builtin_plugin_roots = session_builtin_plugin_roots(
-            self._builtin_plugin_roots, minimal_harness_prompt=minimal_harness_prompt
+            self._builtin_plugin_roots, omit_help=omit_help
         )
         plugins = await resolve_session_plugins(
             session_config.harness_files,

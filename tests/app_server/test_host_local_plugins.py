@@ -872,12 +872,13 @@ async def test_the_plugins_list_reads_the_catalog_the_process_holds(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("keep_help", [False, True])
 async def test_minimal_harness_prompt_hides_packaged_self_help_plugins_in_local_list(
-    tmp_path: Path, config_dir: Path, process_services: ProcessServices
+    tmp_path: Path, config_dir: Path, process_services: ProcessServices, keep_help: bool
 ) -> None:
     """When `experimental_minimal_harness_prompt` is active, `plugins/local/list`
-    withholds the packaged Vibe/CLI self-help plugins while keeping client
-    built-in plugins visible.
+    withholds the packaged Vibe/CLI self-help plugins, unless ``help`` is kept,
+    while keeping client built-in plugins visible.
     """
     client_root = tmp_path / "client-plugins"
     _mount(client_root / "desktop-feature", name="desktop-feature")
@@ -887,6 +888,7 @@ async def test_minimal_harness_prompt_hides_packaged_self_help_plugins_in_local_
     config_file = config_dir / "config.toml"
     cfg = tomllib.loads(config_file.read_text(encoding="utf-8"))
     cfg["experimental_minimal_harness_prompt"] = True
+    cfg["experimental_minimal_harness_keep"] = ["help"] if keep_help else ["surface"]
     config_file.write_text(tomli_w.dumps(cfg), encoding="utf-8")
 
     handler = HostRequestHandler(
@@ -906,6 +908,6 @@ async def test_minimal_harness_prompt_hides_packaged_self_help_plugins_in_local_
     listed = await _list(handler)
     names = {plugin.name for plugin in listed.plugins}
 
-    assert "vibe" not in names
-    assert "vibe-cli" not in names
+    assert ("vibe" in names) is keep_help
+    assert ("vibe-cli" in names) is keep_help
     assert "desktop-feature" in names
