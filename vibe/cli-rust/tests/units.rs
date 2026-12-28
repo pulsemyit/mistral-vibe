@@ -636,6 +636,8 @@ mod session_nav_plain;
 mod session_nav_support;
 #[path = "units/session_replace.rs"]
 mod session_replace;
+#[path = "units/session_retrying.rs"]
+mod session_retrying;
 #[path = "units/sessions_hint.rs"]
 mod sessions_hint;
 #[path = "units/sessions_page_actions.rs"]

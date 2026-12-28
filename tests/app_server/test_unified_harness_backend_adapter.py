@@ -1798,18 +1798,28 @@ async def test_switching_agent_keeps_the_desktop_surface_block(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("configured", "expected"), [(None, 300.0), (0.0, None), (600.0, 600.0)]
+    ("setting", "field", "configured", "expected"),
+    [
+        ("api_stream_idle_timeout", "stream_idle_timeout_s", None, 300.0),
+        ("api_stream_idle_timeout", "stream_idle_timeout_s", 0.0, None),
+        ("api_stream_idle_timeout", "stream_idle_timeout_s", 600.0, 600.0),
+        ("api_network_outage_wait", "network_outage_wait_s", None, 0.0),
+        ("api_network_outage_wait", "network_outage_wait_s", 1800.0, 1800.0),
+    ],
 )
-async def test_unified_stream_idle_timeout_follows_config(
+async def test_unified_network_limits_follow_config(
     tmp_path: Path,
     config_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
+    setting: str,
+    field: str,
     configured: float | None,
     expected: float | None,
     process_services: ProcessServices,
 ) -> None:
     """The stream idle limit is 300 seconds unless ``api_stream_idle_timeout`` sets
-    another; 0 leaves it unset, so the harness uses ``api_timeout`` instead.
+    another; 0 leaves it unset, so the harness uses ``api_timeout`` instead. The
+    wait for a lost network is ``api_network_outage_wait``, 0 by default.
     """
     pytest.importorskip("mistralai_vibe_local_harness.vibe")
     from vibe.app_server._unified_harness_backend_adapter import UnifiedSessionSettings
@@ -1817,7 +1827,7 @@ async def test_unified_stream_idle_timeout_follows_config(
     if configured is not None:
         config_file = config_dir / "config.toml"
         config = tomllib.loads(config_file.read_text(encoding="utf-8"))
-        config["api_stream_idle_timeout"] = configured
+        config[setting] = configured
         config_file.write_text(tomli_w.dumps(config), encoding="utf-8")
 
     monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
@@ -1833,7 +1843,7 @@ async def test_unified_stream_idle_timeout_follows_config(
     finally:
         await process.close()
 
-    assert derivation.adapter_config.stream_idle_timeout_s == expected
+    assert getattr(derivation.adapter_config, field) == expected
 
 
 @pytest.mark.asyncio

@@ -1938,6 +1938,19 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
             "call, since each one is paid for. Unified harness only."
         ),
     )
+    api_network_outage_wait: Annotated[float, WithReplaceMerge()] = Field(
+        default=0.0,
+        ge=0,
+        allow_inf_nan=False,
+        description=(
+            "Seconds a model call may wait for the network when it cannot connect "
+            "to the provider at all: name lookup failed, connection refused or "
+            "network unreachable. This wait is apart from "
+            "api_retry_max_elapsed_time and never shorter; that budget at 0 turns "
+            "both off. A reply already started and an error the provider answers "
+            "keep their own rules. 0 sets no separate wait. Unified harness only."
+        ),
+    )
     max_goal_token_budget: Annotated[int | None, WithReplaceMerge()] = Field(
         default=None,
         gt=0,

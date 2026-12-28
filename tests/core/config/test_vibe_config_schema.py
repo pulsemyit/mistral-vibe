@@ -156,6 +156,13 @@ def test_long_reply_retries_default_off() -> None:
     assert VibeConfigSchema().api_retry_long_replies is False
 
 
+def test_the_network_outage_wait_is_off_by_default_and_bounded() -> None:
+    assert VibeConfigSchema().api_network_outage_wait == 0.0
+    for unbounded in (-1.0, float("inf"), float("nan")):
+        with pytest.raises(ValidationError):
+            VibeConfigSchema(api_network_outage_wait=unbounded)
+
+
 def test_compaction_and_output_limits_default_on() -> None:
     config = VibeConfigSchema()
     assert config.compaction_reasoning_limit_tokens == 32_000

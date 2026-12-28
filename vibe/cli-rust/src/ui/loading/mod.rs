@@ -29,6 +29,9 @@ pub const THINKING_LOADING_STATUS: &str = "Thinking";
 pub const INITIALIZING_LOADING_STATUS: &str = "Initializing";
 /// Label while a turn retries after a transient failure.
 pub const RETRYING_LOADING_STATUS: &str = "Retrying";
+/// Label while a turn waits for the network; also the server's retry detail then
+/// (`NETWORK_WAIT_DETAIL` in the harness adapters' `_retry.py`).
+pub const NETWORK_WAIT_STATUS: &str = "Waiting for the network";
 /// Label for a slash command fetching in the background (`/whoami`).
 pub const COMMAND_LOADING_STATUS: &str = "Loading";
 /// The loader of a session the Sessions page is opening.

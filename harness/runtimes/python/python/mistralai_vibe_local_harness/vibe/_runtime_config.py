@@ -533,6 +533,10 @@ class LocalRuntimeAdapterConfig:
     # receiving responses, so a reply that streamed for longer than the budget is
     # retried when its connection drops. ``call_with_retries`` bounds how often.
     retry_long_replies: bool = False
+    # Seconds the computer is awake that a model call may spend waiting for the
+    # network when it cannot connect to the provider at all, apart from
+    # ``retry_max_elapsed_time_s`` and never less than it. 0 sets no separate wait.
+    network_outage_wait_s: float = 0.0
     # How old a model call may get, asleep time included, before a sleep of the
     # computer stops restarting ``retry_max_elapsed_time_s``: a turn survives a
     # night with the lid closed, not a week.
@@ -656,6 +660,8 @@ class LocalRuntimeAdapterConfig:
             raise ValueError("compaction_reasoning_limit_tokens must be positive")
         if self.credential_wait_s < 0:
             raise ValueError("credential_wait_s must not be negative")
+        if self.network_outage_wait_s < 0:
+            raise ValueError("network_outage_wait_s must not be negative")
         if self.retry_max_time_with_sleep_s < 0:
             raise ValueError("retry_max_time_with_sleep_s must not be negative")
         if self.subagent_max_children is not None and self.subagent_max_children < 1:
@@ -845,6 +851,7 @@ _LOCAL_RUNTIME_ADAPTER_BEHAVIOR_FIELDS = frozenset({
     "stream_idle_timeout_s",
     "retry_max_elapsed_time_s",
     "retry_long_replies",
+    "network_outage_wait_s",
     "retry_max_time_with_sleep_s",
     "credential_wait_s",
     "enable_system_trust_store",

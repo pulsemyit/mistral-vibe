@@ -711,6 +711,13 @@ pub struct NarrationSummarizeResponse {
 
 // Response / notification params (server -> client). Parsed leniently.
 
+/// Why the provider retry in flight waits; the rest of the server's state is not read.
+#[derive(Debug, Deserialize)]
+pub struct PublicRetryState {
+    #[serde(default)]
+    pub detail: String,
+}
+
 /// Subset of `PublicSessionState` we read; history stays as raw JSON.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -728,7 +735,7 @@ pub struct PublicSessionState {
     pub turn_queue: Option<crate::server::PublicTurnQueue>,
     /// Provider retry in flight (app-server `PublicRetryState`); `None` when idle.
     #[serde(default)]
-    pub retrying: Option<serde::de::IgnoredAny>,
+    pub retrying: Option<PublicRetryState>,
     /// Child (subagent) sessions in creation order.
     #[serde(default)]
     pub child_sessions: Vec<crate::server::PublicChildSession>,

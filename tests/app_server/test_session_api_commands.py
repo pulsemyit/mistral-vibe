@@ -889,6 +889,7 @@ _KNOWN_LOCAL_FIELDS = frozenset({
     # Session settings, independent of the model route.
     "keep_timed_out_commands",
     "retry_long_replies",
+    "network_outage_wait_s",
     "retry_max_elapsed_time_s",
     "retry_max_time_with_sleep_s",
     "credential_wait_s",
