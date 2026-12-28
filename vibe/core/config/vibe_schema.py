@@ -1402,6 +1402,14 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
             " replaces enable_verification_reminder. Read when a session opens."
         ),
     )
+    result_review_model: Annotated[str, WithReplaceMerge()] = Field(
+        default="",
+        description=(
+            "With enable_result_review, the model of the reviewer, by its alias in"
+            " `models`. Empty uses the session's model. A review whose model"
+            " cannot run is skipped, never given to another model."
+        ),
+    )
     result_review_open_points: Annotated[bool, WithReplaceMerge()] = Field(
         default=False,
         description=(

@@ -107,7 +107,12 @@ def test_the_result_reviews_are_exported_only_when_there_were_some(
             "records": [
                 {
                     "failed": False,
+                    "error": None,
                     "sent": True,
+                    "model": "strong-1",
+                    "tokens": {"input": 500, "cached": 100, "output": 20},
+                    "cost": 0.002,
+                    "steps": 7,
                     "defects": [],
                     "downgraded": [
                         {

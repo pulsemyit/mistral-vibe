@@ -19,7 +19,11 @@ normally.
 With ``result_review_open_points``, the reviewer also lists what it could not
 prove: a passage that reads two ways, given data or a rule left unused, a case
 not covered. Those whose quote is found go to the agent once per Turn, for it
-to settle. Every review's texts are kept for the run's export.
+to settle. Every review's texts are kept for the run's export, with the model it
+ran on and what it used.
+
+With ``result_review_model``, the reviewer runs on that model instead of the
+Session's. A model that cannot run fails the review, never replaced by another.
 
 The reviewer is told, in notes added after its context, when its model calls or
 its time run short. An answer without a report, as when a limit cut it off, gets
@@ -99,6 +103,7 @@ from vibe.app_server.protocol import (
     ResultReviewPoint,
     ResultReviewRecord,
     ResultReviewRun,
+    ResultReviewTokens,
     SessionDeleteParams,
     SessionKind,
     SessionOptions,
@@ -117,7 +122,6 @@ from vibe.core.tools.builtins._shell_permission_analysis import (
 from vibe.core.utils.bash_parser import parse_bash, walk
 from vibe.observability.logging import logger
 from vibe.utils import VIBE_WARNING_TAG
-from vibe.utils.pricing import session_token_cost
 
 REVIEW_TOOL_HOOK_BINDING_ID = "builtin:result_review_facts"
 REVIEW_ANSWER_HOOK_BINDING_ID = "builtin:result_review"
@@ -315,15 +319,23 @@ class ReviewSubject:
     """When the Turn started, in seconds since the epoch."""
     cwd: Path
     settings: SessionSettings
+    """What the reviewer runs on: the main Session's, but for a named model."""
     tools: tuple[str, ...]
     """The reviewer's tools: those of the main Session that do not edit."""
     open_points: bool = False
     """Whether the reviewer also lists open points for the agent."""
+    names_model: bool = False
+    """Whether ``result_review_model`` chose the model of ``settings``."""
 
 
 class ReviewedSession(Protocol):
     @property
     def session_id(self) -> str: ...
+
+    @property
+    def models_called(self) -> tuple[str, ...]:
+        """The provider models the Session's own agent called."""
+        ...
 
     async def review_subject(self, turn_id: str) -> ReviewSubject | None:
         """The Turn's subject, or None when this Session takes no review now."""
@@ -596,9 +608,10 @@ class ResultReview:
         self._session.tell_user("Reviewing the result before finishing")
         self._run.reviews += 1
         kept = await asyncio.to_thread(_keep_files, written)
+        record = ResultReviewRecord()
         try:
             async with asyncio.timeout(REVIEW_TIMEOUT_SECONDS):
-                answer, commands = await self._ask_reviewer(subject, brief)
+                answer, commands = await self._ask_reviewer(subject, brief, record)
             documents = _Documents(
                 "\n".join(subject.messages),
                 subject.cwd,
@@ -616,6 +629,7 @@ class ResultReview:
         except Exception as exc:
             logger.warning("The result review did not complete", exc_info=exc)
             verdict = None
+            record.error = _short(str(exc)) or type(exc).__name__
         finally:
             restored = await asyncio.to_thread(_restore_files, kept)
             self._run.restored_files += len(restored)
@@ -627,16 +641,20 @@ class ResultReview:
             )
         if verdict is None:
             self._run.failed += 1
-            self._keep_record(ResultReviewRecord(failed=True))
+            record.failed = True
+            self._keep_record(record)
+            if subject.names_model:
+                self._session.tell_user(
+                    f"No result review by {subject.settings.model}: {record.error}",
+                    level="warning",
+                )
             return None
         self._run.remarks += len(verdict.remarks)
-        record = ResultReviewRecord(
-            defects=[_recorded(defect) for defect in verdict.defects],
-            downgraded=list(verdict.downgraded),
-            remarks=list(verdict.remarks),
-            points=list(verdict.points),
-            unverified=list(verdict.unverified),
-        )
+        record.defects = [_recorded(defect) for defect in verdict.defects]
+        record.downgraded = list(verdict.downgraded)
+        record.remarks = list(verdict.remarks)
+        record.points = list(verdict.points)
+        record.unverified = list(verdict.unverified)
         self._keep_record(record)
         return verdict, record
 
@@ -644,9 +662,12 @@ class ResultReview:
         self._run.records = [*self._run.records, record][-_MAX_KEPT_REVIEWS:]
 
     async def _ask_reviewer(
-        self, subject: ReviewSubject, brief: str
+        self, subject: ReviewSubject, brief: str, record: ResultReviewRecord
     ) -> tuple[str, list[str]]:
-        """The reviewer's last message, and the commands it ran."""
+        """The reviewer's last message, and the commands it ran.
+
+        ``record`` gets the model it ran on and what it used, even if it fails.
+        """
         started = await self._host.start(
             SessionStartParams(
                 agent_config=SessionOptions(
@@ -674,6 +695,8 @@ class ResultReview:
             answer = await self._reviewer_answer(backend, reviewer, subject, brief)
             return answer, reviewer.commands
         finally:
+            self._count(reviewer.stats, record)
+            record.model = ", ".join(reviewer.session.models_called) or None
             _REVIEWERS.pop(backend.session_id, None)
             await self._delete(backend.session_id)
 
@@ -695,7 +718,17 @@ class ResultReview:
             )
         )
         if written.response.rejected or written.response.failures:
-            raise RuntimeError("the reviewer cannot run on the session's model")
+            reasons = written.response.failures or [written.response.reason or "refused"]
+            raise RuntimeError(
+                f"the reviewer cannot run on {subject.settings.model}: "
+                + "; ".join(reasons)
+            )
+        # An agent that brings its own model keeps it, without an error.
+        active = written.response.runtime.config.active_model.alias
+        if subject.names_model and active != subject.settings.model:
+            raise RuntimeError(
+                f"the session's agent runs {active}, not {subject.settings.model}"
+            )
         subscription = await backend.subscribe(SessionReadParams(session_id=session_id))
         stop_at = reviewer.ends - min(_ANSWER_SECONDS, REVIEW_TIMEOUT_SECONDS / 2)
         try:
@@ -711,7 +744,6 @@ class ResultReview:
                 backend, reviewer, subscription.events, _answer_note(reviewer)
             )
         finally:
-            self._count(reviewer.stats)
             aclose = getattr(subscription.events, "aclose", None)
             if aclose is not None:
                 await aclose()
@@ -730,7 +762,8 @@ class ResultReview:
         task.add_done_callback(self._deletes.discard)
         await asyncio.wait({task}, timeout=_DELETE_WAIT_SECONDS)
 
-    def _count(self, stats: AgentStatsSnapshot) -> None:
+    def _count(self, stats: AgentStatsSnapshot, record: ResultReviewRecord) -> None:
+        """Add what a reviewer used to the run's total and to its own ``record``."""
         usage = self._run.usage
         self._run.usage = SubagentUsage(
             input_tokens=usage.input_tokens + stats.session_prompt_tokens,
@@ -738,15 +771,15 @@ class ResultReview:
             cached_input_tokens=usage.cached_input_tokens + stats.session_cached_tokens,
             total_tokens=usage.total_tokens + stats.session_total_llm_tokens,
         )
-        self._run.steps += stats.model_calls or 0
-        self._run.cost_usd += session_token_cost(
-            prompt_tokens=stats.session_prompt_tokens,
-            completion_tokens=stats.session_completion_tokens,
-            cached_tokens=stats.session_cached_tokens,
-            input_price_per_million=stats.input_price_per_million,
-            output_price_per_million=stats.output_price_per_million,
-            cached_input_price_per_million=stats.cached_input_price_per_million,
+        record.tokens = ResultReviewTokens(
+            input=stats.session_prompt_tokens,
+            cached=stats.session_cached_tokens,
+            output=stats.session_completion_tokens,
         )
+        record.steps = stats.model_calls or 0
+        record.cost = stats.session_cost
+        self._run.steps += record.steps
+        self._run.cost_usd += record.cost
 
 
 async def _reviewer_turn(
@@ -812,7 +845,8 @@ async def _reviewer_turn(
                     )
                 case TurnCompleted(turn=turn) if turn.id == turn_id:
                     if turn.status != "completed" and not interrupted:
-                        raise RuntimeError(f"the reviewer's turn {turn.status}")
+                        reason = f": {turn.error.message}" if turn.error else ""
+                        raise RuntimeError(f"the reviewer's turn {turn.status}{reason}")
                     return answer
                 case _:
                     pass
