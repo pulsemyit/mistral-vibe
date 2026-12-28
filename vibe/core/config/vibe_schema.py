@@ -1437,6 +1437,14 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
             " to tell you the assumption it made. Guidance only: nothing is checked."
         ),
     )
+    keep_reasoning_short: Annotated[bool, WithReplaceMerge()] = Field(
+        default=False,
+        description=(
+            "Ask the agent, in its system prompt, to keep its reasoning short and not"
+            " to draft its answer there. Guidance only: the model's thinking level"
+            " does not change."
+        ),
+    )
     show_elapsed_time: Annotated[bool, WithReplaceMerge()] = Field(
         default=False,
         description=(

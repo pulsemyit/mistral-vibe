@@ -523,6 +523,18 @@ text itself sets aside stays aside, and giving a value its effect neither makes 
 it a rule nor calls for an output that was not requested. In your final answer, \
 state the assumption you made."""
 
+# The ``keep_reasoning_short`` setting: the request the ``cli_ml4_2026-10_v2``
+# prompt opens with, word for word.
+_SHORT_REASONING = (
+    "IMPORTANT: keep your reasoning short. NEVER draft your answer in your"
+    " reasoning; write it directly in your reply."
+)
+_SHORT_REASONING_INSTRUCTIONS = f"""\
+## Reasoning
+
+{_SHORT_REASONING} This is about your reasoning, not about the checks you run \
+with your tools."""
+
 _DESKTOP_FILE_LINK_INSTRUCTIONS = """\
 ## Local Desktop file references
 
@@ -650,9 +662,18 @@ def _opt_in_guidance(config: VibeConfigSchema) -> tuple[str, ...]:
             (config.protect_running_services, _RUNNING_SERVICES_INSTRUCTIONS),
             (config.follow_written_rules, _WRITTEN_RULES_INSTRUCTIONS),
             (config.prefer_effective_readings, _EFFECTIVE_READINGS_INSTRUCTIONS),
+            (config.keep_reasoning_short, _SHORT_REASONING_INSTRUCTIONS),
         )
         if enabled
     )
+
+
+def _with_opt_in_guidance(text: str, config: VibeConfigSchema) -> str:
+    """``text`` and the opt-in sections, without a request it already makes."""
+    sections = _opt_in_guidance(config)
+    if _SHORT_REASONING in text:
+        sections = tuple(s for s in sections if s != _SHORT_REASONING_INSTRUCTIONS)
+    return "\n\n".join((text, *sections))
 
 
 def _build_unified_system_instructions(  # noqa: PLR0913 - one input per prompt section
@@ -761,10 +782,15 @@ def _build_unified_system_instructions(  # noqa: PLR0913 - one input per prompt 
             if apply_shell_guidance
             else root_instructions
         )
-        text = with_kept_command_guidance(
-            _with_process_lifecycle_guidance(text, release_processes, process_end_wake),
-            keeps=keeps_timed_out_commands,
-        ) + "".join(f"\n\n{section}" for section in _opt_in_guidance(config))
+        text = _with_opt_in_guidance(
+            with_kept_command_guidance(
+                _with_process_lifecycle_guidance(
+                    text, release_processes, process_end_wake
+                ),
+                keeps=keeps_timed_out_commands,
+            ),
+            config,
+        )
         if local_desktop:
             text = f"{text}\n\n{_DESKTOP_FILE_LINK_INSTRUCTIONS.strip()}"
         if todo_plan:
