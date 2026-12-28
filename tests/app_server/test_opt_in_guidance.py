@@ -1,6 +1,6 @@
 """The settings that each add one section to the system message:
-``protect_running_services``, ``follow_written_rules`` and
-``prefer_effective_readings``.
+``protect_running_services``, ``follow_written_rules``,
+``prefer_effective_readings`` and ``keep_reasoning_short``.
 """
 
 from __future__ import annotations
@@ -19,6 +19,8 @@ from vibe.app_server._process_services import ProcessServices
 from vibe.app_server._runtime import (
     _EFFECTIVE_READINGS_INSTRUCTIONS,
     _RUNNING_SERVICES_INSTRUCTIONS,
+    _SHORT_REASONING,
+    _SHORT_REASONING_INSTRUCTIONS,
     _WRITTEN_RULES_INSTRUCTIONS,
     HarnessProcess,
     _build_unified_system_instructions,
@@ -36,6 +38,7 @@ _SECTIONS = {
     "protect_running_services": f"\n\n{_RUNNING_SERVICES_INSTRUCTIONS}",
     "follow_written_rules": f"\n\n{_WRITTEN_RULES_INSTRUCTIONS}",
     "prefer_effective_readings": f"\n\n{_EFFECTIVE_READINGS_INSTRUCTIONS}",
+    "keep_reasoning_short": f"\n\n{_SHORT_REASONING_INSTRUCTIONS}",
 }
 _each_setting = pytest.mark.parametrize("setting", _SECTIONS)
 
@@ -134,6 +137,34 @@ def test_the_setting_is_off_by_default_and_documented(setting: str) -> None:
     root = Path(_runtime.__file__).parents[1]
     skill = root / "plugins/builtins/vibe/skills/vibe/SKILL.md"
     assert f"\n{setting} = false " in skill.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("shared_cache", [False, True])
+def test_a_prompt_that_asks_for_short_reasoning_is_not_asked_again(
+    tmp_path: Path, shared_cache: bool
+) -> None:
+    harness_files = HarnessFilesManager(sources=("user",)).for_session(tmp_path)
+    cache = WorkspaceAssetsCache() if shared_cache else None
+
+    def message(prompt: str, **settings: Any) -> str:
+        return _build_unified_system_instructions(
+            build_test_vibe_config(system_prompt_id=prompt, **settings),
+            harness_files,
+            cwd=tmp_path,
+            surface="cli",
+            workspace_assets=cache,
+        )
+
+    short = "cli_ml4_2026-10_v2"
+    default = message(short)
+    assert default.count(_SHORT_REASONING) == 1
+    assert message(short, keep_reasoning_short=True) == default
+    # The other sections still come, and another prompt gets the request.
+    all_on = message(short, **dict.fromkeys(_SECTIONS, True))
+    assert [name for name, section in _SECTIONS.items() if section in all_on] == [
+        name for name in _SECTIONS if name != "keep_reasoning_short"
+    ]
+    assert message("cli", keep_reasoning_short=True).count(_SHORT_REASONING) == 1
 
 
 def test_a_reading_that_leaves_something_unused_bears_the_burden_of_proof() -> None:
