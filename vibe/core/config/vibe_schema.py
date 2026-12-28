@@ -1445,6 +1445,16 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
             " does not change."
         ),
     )
+    unattended_guidance: Annotated[bool, WithReplaceMerge()] = Field(
+        default=False,
+        description=(
+            "For runs nobody attends. Tell the agent, in its system prompt, that"
+            " nobody will answer, so to take the most likely reading and state it;"
+            " that a case your request describes is a requirement even if the given"
+            " data never triggers it; and to check each requirement before it"
+            " finishes. Guidance only: it grants no permission."
+        ),
+    )
     show_elapsed_time: Annotated[bool, WithReplaceMerge()] = Field(
         default=False,
         description=(

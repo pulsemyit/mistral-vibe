@@ -535,6 +535,22 @@ _SHORT_REASONING_INSTRUCTIONS = f"""\
 {_SHORT_REASONING} This is about your reasoning, not about the checks you run \
 with your tools."""
 
+# The ``unattended_guidance`` setting. It says how to do without an answer, never
+# that an approval is given: the prompt's own rules on risky actions still hold.
+_UNATTENDED_INSTRUCTIONS = """\
+## Nobody will answer
+
+Nobody can reply during this run. When the request leaves a choice open, do not \
+ask: take the most likely reading, deliver the work, and state the assumption in \
+your final answer. This grants no permission: every rule on destructive actions \
+and shared systems still applies, and an action that needs an approval you do \
+not have stays undone, which you then report.
+
+A case that the request, or a document it points to, describes is a requirement, \
+not a speculative case, even if the data you were given never triggers it. \
+Before you finish, go through the requirements one by one and check each against \
+the actual result."""
+
 _DESKTOP_FILE_LINK_INSTRUCTIONS = """\
 ## Local Desktop file references
 
@@ -663,6 +679,7 @@ def _opt_in_guidance(config: VibeConfigSchema) -> tuple[str, ...]:
             (config.follow_written_rules, _WRITTEN_RULES_INSTRUCTIONS),
             (config.prefer_effective_readings, _EFFECTIVE_READINGS_INSTRUCTIONS),
             (config.keep_reasoning_short, _SHORT_REASONING_INSTRUCTIONS),
+            (config.unattended_guidance, _UNATTENDED_INSTRUCTIONS),
         )
         if enabled
     )
