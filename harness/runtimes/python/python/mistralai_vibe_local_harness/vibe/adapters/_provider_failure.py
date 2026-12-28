@@ -16,8 +16,10 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
 from dataclasses import dataclass
+import errno
 from http import HTTPStatus
 import json
+import socket
 import ssl
 
 import httpx2
@@ -38,6 +40,7 @@ def read_provider_failure(error: BaseException) -> ProviderFailure:
         # The same prompt overflows the same window on every attempt.
         retryable=not context_overflow and _is_retryable(error, response),
         stalled=isinstance(error, StreamStalledError),
+        unconnected=_is_unconnected(error),
         unusable_tool_calls=isinstance(error, UnusableToolCalls),
         empty_response=isinstance(error, EmptyProviderResponse),
         context_overflow=context_overflow,
@@ -63,6 +66,12 @@ class ProviderFailure:
     A silence can also be a long generation the provider does not stream, which
     another attempt would repeat, so the retry policy limits how often a stall
     is retried.
+    """
+    unconnected: bool
+    """Whether no connection to the provider could be made at all.
+
+    The host name did not resolve, or nothing answered at its address. The
+    request was never sent, so another attempt costs nothing.
     """
     unusable_tool_calls: bool
     """Whether every tool call in a finished response came without a name.
@@ -263,6 +272,44 @@ def _is_context_overflow(
     if response is None:
         return False
     return is_context_overflow(response.status, _response_body(error))
+
+
+# The system's answers when nothing can be reached at an address.
+_UNREACHABLE_ERRNOS = frozenset({
+    errno.ECONNREFUSED,
+    errno.EHOSTDOWN,
+    errno.EHOSTUNREACH,
+    errno.ENETDOWN,
+    errno.ENETUNREACH,
+    errno.ETIMEDOUT,
+})
+
+
+def _is_unconnected(error: BaseException) -> bool:
+    return isinstance(
+        error, httpx2.ConnectError | httpx2.ConnectTimeout
+    ) and _is_unreachable(error)
+
+
+def _is_unreachable(error: BaseException) -> bool:
+    """Whether the system error behind ``error`` says that nothing could be reached.
+
+    HTTPX2 keeps only the text of that error: the error itself is further down
+    the chain, in a group when the host has several addresses. Each address must
+    then be out of reach. A TLS fault has another cause, since a server answered.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        if isinstance(current, BaseExceptionGroup):
+            return all(_is_unreachable(each) for each in current.exceptions)
+        if isinstance(current, socket.gaierror):
+            return True
+        if isinstance(current, OSError) and current.errno in _UNREACHABLE_ERRNOS:
+            return True
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False
 
 
 def _rejected_certificate(error: BaseException) -> bool:

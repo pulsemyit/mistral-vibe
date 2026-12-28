@@ -109,18 +109,24 @@ fn load_history(app: &mut App, state: &PublicSessionState, mode: Adopt) {
 }
 
 /// A snapshot with `retrying` set swaps
-/// the label in; a null one restores only when the label currently says Retrying.
+/// the label in, naming a wait for the network; a null one restores only the labels set here.
 pub fn sync_retrying_label(app: &mut App, state: &PublicSessionState) {
     if !matches!(app.session.status, Status::Generating { .. }) {
         return;
     }
-    match state.retrying {
+    match &state.retrying {
+        Some(retry) if retry.detail == ui::loading::NETWORK_WAIT_STATUS => {
+            app.view.loading.set_label(ui::loading::NETWORK_WAIT_STATUS)
+        }
         Some(_) => app
             .view
             .loading
             .set_label(ui::loading::RETRYING_LOADING_STATUS),
         None => {
-            if app.view.loading.label() == ui::loading::RETRYING_LOADING_STATUS {
+            if matches!(
+                app.view.loading.label(),
+                ui::loading::RETRYING_LOADING_STATUS | ui::loading::NETWORK_WAIT_STATUS
+            ) {
                 app.view
                     .loading
                     .set_label(ui::loading::DEFAULT_LOADING_STATUS);

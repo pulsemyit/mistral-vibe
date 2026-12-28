@@ -96,6 +96,7 @@ async def call_with_retries[T](
     max_time_with_sleep_s: float,
     notices: RetryNotices,
     retry_long_replies: bool = False,
+    network_outage_wait_s: float = 0.0,
     completion_budget: SharedCompletionBudget | None = None,
     pricing: CompletionPricing | None = None,
 ) -> T:
@@ -114,6 +115,14 @@ async def call_with_retries[T](
     out the time spent receiving responses. Each of those responses is paid for,
     so once the default count is past the budget, at most
     ``_MAX_LATE_REPLY_RETRIES`` more failed responses are retried.
+
+    With ``network_outage_wait_s``, the attempts that cannot connect at all
+    (``ProviderFailure.unconnected``) are retried on a budget of their own, never
+    shorter than the default one. It counts the waits after those attempts and the
+    time they take from the second failure on, over all the outages of the call.
+    That time is left out of the default budget, so neither spends the other: a
+    stall before an outage does not shorten the wait, and a reply cut off after it
+    is retried as if the network had never gone.
 
     A laptop asleep with its lid closed still wakes for a minute now and
     then, often with no network: an attempt made then fails, and the next one
@@ -140,13 +149,17 @@ async def call_with_retries[T](
     since_wake = _SinceWake(max_time_with_sleep_s)
     # Numbers the retries the user sees; ``since_wake.retries`` drives the backoff.
     retry_attempt = 0
-    unusable_tool_call_retries = 0
-    empty_response_retries = 0
-    late_reply_retries = 0
+    paid_retries = _PaidRetries()
+    outage_budget_s = max(network_outage_wait_s, max_elapsed_time_s)
+    waiting_for_network = False
     while True:
         provider_attempt = ProviderAttempt()
+        attempt_started = time.monotonic()
         try:
-            return await attempt(provider_attempt)
+            result = await attempt(provider_attempt)
+            if waiting_for_network:
+                _log_network_back(since_wake)
+            return result
         except asyncio.CancelledError:
             await _record_failed_attempt(provider_attempt, completion_budget, pricing)
             raise
@@ -158,66 +171,100 @@ async def call_with_retries[T](
                 )
             if not failure.retryable:
                 raise
-            since_wake.record_failure(provider_attempt.received_s())
+            unconnected = (
+                failure.unconnected
+                and network_outage_wait_s > 0
+                and max_elapsed_time_s > 0
+            )
+            since_wake.record_failure(
+                provider_attempt.received_s(),
+                outage_s=time.monotonic() - attempt_started if unconnected else 0.0,
+            )
             since_wake.restart_if_the_machine_slept()
             stalls_spent = failure.stalled and not should_retry_stall(
                 since_wake.stall_retries
             )
-            unusable_spent = (
-                failure.unusable_tool_calls
-                and unusable_tool_call_retries >= _MAX_UNUSABLE_TOOL_CALL_RETRIES
-            )
-            empty_spent = (
-                failure.empty_response
-                and empty_response_retries >= _MAX_EMPTY_RESPONSE_RETRIES
-            )
-            if stalls_spent or unusable_spent or empty_spent:
+            if stalls_spent or paid_retries.spent(failure):
                 raise
             wait_s = _requested_wait_s(
                 failure,
-                since_wake.retries + 1,
+                (since_wake.outage_retries if unconnected else since_wake.retries) + 1,
                 now=datetime.now(UTC),
                 jitter_s=random.uniform(0, _MAX_RETRY_JITTER_S),
             )
-            budget_spent = since_wake.elapsed_s() + wait_s > max_elapsed_time_s
-            stall_exempt = failure.stalled and max_elapsed_time_s > 0
-            if budget_spent and not stall_exempt:
-                if not retry_long_replies or max_elapsed_time_s <= 0:
+            if unconnected and since_wake.outage_s + wait_s > outage_budget_s:
+                logger.warning(
+                    "The network did not come back within %.0fs", since_wake.outage_s
+                )
+                raise
+            exempt = unconnected or (failure.stalled and max_elapsed_time_s > 0)
+            if not exempt and since_wake.elapsed_s() + wait_s > max_elapsed_time_s:
+                if (
+                    not retry_long_replies
+                    or max_elapsed_time_s <= 0
+                    or since_wake.waited_s() + wait_s > max_elapsed_time_s
+                    or (
+                        provider_attempt.accepted and not paid_retries.take_late_reply()
+                    )
+                ):
                     raise
-                if since_wake.waited_s() + wait_s > max_elapsed_time_s:
-                    raise
-                if provider_attempt.accepted:
-                    if late_reply_retries >= _MAX_LATE_REPLY_RETRIES:
-                        raise
-                    late_reply_retries += 1
             delay_s = min(wait_s, _MAX_RETRY_DELAY_S)
-            if failure.stalled:
-                since_wake.stall_retries += 1
-            if failure.unusable_tool_calls:
-                unusable_tool_call_retries += 1
-            if failure.empty_response:
-                empty_response_retries += 1
+            paid_retries.count(failure)
+            since_wake.count_retry(stalled=failure.stalled, unconnected=unconnected)
             retry_attempt += 1
-            since_wake.retries += 1
-            logger.warning(
+            if waiting_for_network and not unconnected:
+                _log_network_back(since_wake)
+            if unconnected and not waiting_for_network:
+                _log_network_lost(error, outage_budget_s - since_wake.outage_s)
+            # One warning per outage: its later attempts all fail the same way.
+            logger.log(
+                logging.DEBUG if unconnected else logging.WARNING,
                 "Retrying model completion (attempt %d, delay %.2fs): %r",
                 retry_attempt,
                 delay_s,
                 error,
             )
+            waiting_for_network = unconnected
             await notices.announce(
                 ProviderRetry(
                     category=failure.category,
-                    detail=failure.label,
+                    detail=NETWORK_WAIT_DETAIL if unconnected else failure.label,
                     delay_s=delay_s,
                     retry_attempt=retry_attempt,
                 )
             )
-            await asyncio.sleep(delay_s)
+            await since_wake.sleep(delay_s, unconnected=unconnected)
+
+
+@dataclass(slots=True)
+class _PaidRetries:
+    """The retries of responses that were paid for, each kind with a limit of its own."""
+
+    unusable_tool_calls: int = 0
+    empty_responses: int = 0
+    late_replies: int = 0
+
+    def spent(self, failure: ProviderFailure) -> bool:
+        if failure.unusable_tool_calls:
+            return self.unusable_tool_calls >= _MAX_UNUSABLE_TOOL_CALL_RETRIES
+        if failure.empty_response:
+            return self.empty_responses >= _MAX_EMPTY_RESPONSE_RETRIES
+        return False
+
+    def count(self, failure: ProviderFailure) -> None:
+        self.unusable_tool_calls += failure.unusable_tool_calls
+        self.empty_responses += failure.empty_response
+
+    def take_late_reply(self) -> bool:
+        """Use one retry of a reply that failed past the default budget, if any is left."""
+        if self.late_replies >= _MAX_LATE_REPLY_RETRIES:
+            return False
+        self.late_replies += 1
+        return True
 
 
 class _SinceWake:
-    """The retry state a sleep of the machine restarts: budget, backoff, stall."""
+    """The retry state a sleep of the machine restarts: budgets, backoff, stall."""
 
     def __init__(self, max_time_with_sleep_s: float) -> None:
         self._started = time.monotonic()
@@ -227,22 +274,43 @@ class _SinceWake:
         self._received_s = 0.0
         self.retries = 0
         self.stall_retries = 0
+        self.outage_s = 0.0
+        self.outage_retries = 0
 
     def elapsed_s(self) -> float:
-        return time.monotonic() - self._started
+        """The time since the start, without the time spent waiting for the network."""
+        return time.monotonic() - self._started - self.outage_s
 
-    def record_failure(self, received_s: float) -> None:
-        """Note a failed attempt that spent ``received_s`` receiving its response."""
+    def record_failure(self, received_s: float, *, outage_s: float) -> None:
+        """Note a failed attempt that spent ``received_s`` receiving its response,
+        or ``outage_s`` failing to connect during an outage that is waited out.
+        """
         if self._first_failure is None:
             self._first_failure = time.monotonic()
         else:
             self._received_s += received_s
+            self.outage_s += outage_s
+
+    def count_retry(self, *, stalled: bool, unconnected: bool) -> None:
+        self.stall_retries += stalled
+        if unconnected:
+            self.outage_retries += 1
+        else:
+            self.retries += 1
+
+    async def sleep(self, delay_s: float, *, unconnected: bool) -> None:
+        await asyncio.sleep(delay_s)
+        if unconnected:
+            self.outage_s += delay_s
 
     def waited_s(self) -> float:
-        """The time since the first failure, without the time spent receiving responses."""
+        """The time since the first failure, without the time spent receiving responses
+        or waiting for the network.
+        """
         if self._first_failure is None:
             return 0.0
-        return time.monotonic() - self._first_failure - self._received_s
+        since_failure_s = time.monotonic() - self._first_failure
+        return since_failure_s - self._received_s - self.outage_s
 
     def restart_if_the_machine_slept(self) -> None:
         asleep_before_s, self._asleep_s = self._asleep_s, _seconds_asleep()
@@ -258,6 +326,23 @@ class _SinceWake:
         self._received_s = 0.0
         self.retries = 0
         self.stall_retries = 0
+        self.outage_s = 0.0
+        self.outage_retries = 0
+
+
+def _log_network_lost(error: Exception, wait_s: float) -> None:
+    logger.warning(
+        "Cannot reach the model provider: waiting up to %.0fs for the network: %r",
+        wait_s,
+        error,
+    )
+
+
+def _log_network_back(since_wake: _SinceWake) -> None:
+    logger.warning(
+        "Reached the model provider again after %.0fs without network",
+        since_wake.outage_s,
+    )
 
 
 def _seconds_asleep() -> float:
@@ -318,6 +403,9 @@ class RetryNotices:
             await self._observer(None)
 
 
+# Shown with the retry notice in place of the error's name. The Rust CLI matches it
+# to name the wait: ``NETWORK_WAIT_STATUS`` in ``vibe/cli-rust/src/ui/loading/mod.rs``.
+NETWORK_WAIT_DETAIL = "Waiting for the network"
 _INITIAL_RETRY_DELAY_S = 0.5
 _RETRY_BACKOFF = 1.5
 _MAX_RETRY_DELAY_S = 30.0
@@ -363,4 +451,9 @@ def _retry_after_s(response: ProviderErrorResponse, now: datetime) -> float | No
     return max((retry_at - now).total_seconds(), 0.0)
 
 
-__all__ = ["ProviderAttempt", "RetryNotices", "call_with_retries"]
+__all__ = [
+    "NETWORK_WAIT_DETAIL",
+    "ProviderAttempt",
+    "RetryNotices",
+    "call_with_retries",
+]

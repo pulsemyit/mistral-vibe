@@ -3852,6 +3852,7 @@ class HarnessProcess:
                     # A budget of 0 turns retries off, the stall retry included.
                     retry_max_elapsed_time_s=config.api_retry_max_elapsed_time,
                     retry_long_replies=config.api_retry_long_replies,
+                    network_outage_wait_s=config.api_network_outage_wait,
                     enable_system_trust_store=config.enable_system_trust_store,
                     client_certificate=harness_client_certificate(
                         config.tls_client_certificate()
