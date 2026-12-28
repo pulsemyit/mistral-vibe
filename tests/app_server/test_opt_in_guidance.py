@@ -1,6 +1,7 @@
 """The settings that each add one section to the system message:
 ``protect_running_services``, ``follow_written_rules``,
-``prefer_effective_readings`` and ``keep_reasoning_short``.
+``prefer_effective_readings``, ``keep_reasoning_short`` and
+``unattended_guidance``.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from vibe.app_server._runtime import (
     _RUNNING_SERVICES_INSTRUCTIONS,
     _SHORT_REASONING,
     _SHORT_REASONING_INSTRUCTIONS,
+    _UNATTENDED_INSTRUCTIONS,
     _WRITTEN_RULES_INSTRUCTIONS,
     HarnessProcess,
     _build_unified_system_instructions,
@@ -39,6 +41,7 @@ _SECTIONS = {
     "follow_written_rules": f"\n\n{_WRITTEN_RULES_INSTRUCTIONS}",
     "prefer_effective_readings": f"\n\n{_EFFECTIVE_READINGS_INSTRUCTIONS}",
     "keep_reasoning_short": f"\n\n{_SHORT_REASONING_INSTRUCTIONS}",
+    "unattended_guidance": f"\n\n{_UNATTENDED_INSTRUCTIONS}",
 }
 _each_setting = pytest.mark.parametrize("setting", _SECTIONS)
 
@@ -165,6 +168,48 @@ def test_a_prompt_that_asks_for_short_reasoning_is_not_asked_again(
         name for name in _SECTIONS if name != "keep_reasoning_short"
     ]
     assert message("cli", keep_reasoning_short=True).count(_SHORT_REASONING) == 1
+
+
+@pytest.mark.parametrize("prompt", ["cli", "cli_ml4_2026-10_v2"])
+def test_unattended_guidance_only_adds_its_section_to_a_shipped_prompt(
+    tmp_path: Path, prompt: str
+) -> None:
+    harness_files = HarnessFilesManager(sources=("user",)).for_session(tmp_path)
+
+    def message(**settings: Any) -> str:
+        return _build_unified_system_instructions(
+            build_test_vibe_config(system_prompt_id=prompt, **settings),
+            harness_files,
+            cwd=tmp_path,
+            surface="cli",
+        )
+
+    default = message()
+    added = _SECTIONS["unattended_guidance"]
+    on = message(unattended_guidance=True)
+
+    assert "Nobody will answer" not in default
+    assert message(unattended_guidance=False) == default
+    assert on.count(added) == 1
+    # So the prompt's own rules on risky actions are all still there.
+    assert on.replace(added, "") == default
+
+
+def test_unattended_guidance_is_short_and_grants_no_permission() -> None:
+    assert len(_UNATTENDED_INSTRUCTIONS.split()) <= 120
+    section = " ".join(_UNATTENDED_INSTRUCTIONS.split())
+    steps = [
+        "take the most likely reading, deliver the work, and state the assumption",
+        "This grants no permission",
+        "every rule on destructive actions and shared systems still applies",
+        "an approval you do not have stays undone, which you then report",
+        "is a requirement, not a speculative case",
+        "even if the data you were given never triggers it",
+        "go through the requirements one by one",
+    ]
+    places = [section.find(step) for step in steps]
+    assert -1 not in places
+    assert places == sorted(places)
 
 
 def test_a_reading_that_leaves_something_unused_bears_the_burden_of_proof() -> None:
