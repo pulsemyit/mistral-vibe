@@ -750,6 +750,13 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
         """The notices for a pinned or configured model no layer provides."""
         return tuple(self._missing_model_warnings)
 
+    @property
+    def missing_active_model(self) -> str:
+        """The chosen ``active_model`` no layer provides, which the default
+        replaced; empty when nothing was chosen or the choice is available.
+        """
+        return self._missing_pin
+
     @classmethod
     def defines_entry(cls, key: str, payload: Any) -> bool:
         return key != "models" or defines_model(payload)
@@ -984,6 +991,14 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
         description=(
             "The model new sessions use, by its alias in `models`. Empty uses the"
             " default model."
+        ),
+    )
+    require_active_model: Annotated[bool, WithReplaceMerge()] = Field(
+        default=False,
+        description=(
+            "In a non-interactive run, when the chosen `active_model` is missing,"
+            " fetch the model list again a few times, then stop before the first"
+            " request instead of running the default model."
         ),
     )
     # Other names for catalog models (model ID -> names), populated at runtime
