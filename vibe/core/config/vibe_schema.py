@@ -89,6 +89,7 @@ from vibe.core.config.models import (
     ProviderConfig,
     SandboxConfig,
     SessionLoggingConfig,
+    StockPromptPart,
     TranscribeModelConfig,
     TranscribeProviderConfig,
     TTSModelConfig,
@@ -1493,6 +1494,18 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
             " session opens."
         ),
     )
+    experimental_minimal_harness_keep: Annotated[
+        list[StockPromptPart], WithReplaceMerge()
+    ] = Field(
+        default_factory=list,
+        description=(
+            "Experimental: the stock parts experimental_minimal_harness_prompt keeps:"
+            " 'guidance' (the harness's guidance block), 'surface' (the client"
+            " surface wrapper) and 'help' (the packaged Vibe/CLI self-help plugins)."
+            " Empty keeps none; no effect without that setting. Read when a session"
+            " opens."
+        ),
+    )
     experimental_enable_storage_usage: Annotated[bool, WithReplaceMerge()] = Field(
         default=False,
         description=(
@@ -2342,6 +2355,13 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
         return provider.model_copy(
             update={"api_base": server, "api_key_env_var": mistral.api_key_env_var}
         )
+
+    @property
+    def dropped_stock_parts(self) -> frozenset[StockPromptPart]:
+        """The stock parts a session opened with this config goes without."""
+        if not self.experimental_minimal_harness_prompt:
+            return frozenset()
+        return frozenset(StockPromptPart) - set(self.experimental_minimal_harness_keep)
 
     @property
     def system_prompt(self) -> str:

@@ -68,7 +68,7 @@ from vibe.core.config import VibeConfigSchema
 from vibe.core.config.default_orchestrator import with_project_layer
 from vibe.core.config.harness_files import HarnessFilesManager
 from vibe.core.config.layer import ConfigLayerError
-from vibe.core.config.models import MCPServer, MCPStdio
+from vibe.core.config.models import MCPServer, MCPStdio, StockPromptPart
 from vibe.core.config.orchestrator import ConfigOrchestrator
 from vibe.core.paths import PLUGIN_DATA_DIR, PLUGIN_STAGING_DIR
 from vibe.core.platform_auth import PlatformCredentialFactory
@@ -372,9 +372,7 @@ class LocalPluginsController:
 
         effective_builtin_roots = session_builtin_plugin_roots(
             builtin_roots,
-            minimal_harness_prompt=(
-                orchestrator.config.experimental_minimal_harness_prompt
-            ),
+            omit_help=(StockPromptPart.HELP in orchestrator.config.dropped_stock_parts),
         )
 
         def resolve() -> ResolvedPluginSet:
@@ -598,9 +596,7 @@ class LocalPluginsController:
         orchestrator = await self._load_orchestrator(files)
         builtin_roots = session_builtin_plugin_roots(
             self._builtin_plugin_roots(),
-            minimal_harness_prompt=(
-                orchestrator.config.experimental_minimal_harness_prompt
-            ),
+            omit_help=(StockPromptPart.HELP in orchestrator.config.dropped_stock_parts),
         )
 
         def resolve() -> ResolvedPluginSet:

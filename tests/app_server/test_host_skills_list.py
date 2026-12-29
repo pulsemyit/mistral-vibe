@@ -147,16 +147,17 @@ async def test_a_named_session_is_not_the_hosts_to_answer(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("keep_help", [False, True])
 async def test_minimal_harness_prompt_hides_packaged_self_help_skills_without_a_session(
-    tmp_path: Path, config_dir: Path, process_services: ProcessServices
+    tmp_path: Path, config_dir: Path, process_services: ProcessServices, keep_help: bool
 ) -> None:
     """Prepare user config with `experimental_minimal_harness_prompt = true`
     and a client-supplied built-in plugin alongside the packaged self-help roots.
 
     Do list skills without an active session.
 
-    Assert packaged Vibe/CLI self-help skills are withheld while the client
-    built-in plugin skill stays offered.
+    Assert packaged Vibe/CLI self-help skills are withheld, unless ``help`` is
+    kept, while the client built-in plugin skill stays offered.
     """
     from vibe.app_server._plugins import (
         packaged_builtin_plugin_roots,
@@ -185,6 +186,7 @@ async def test_minimal_harness_prompt_hides_packaged_self_help_skills_without_a_
     config_file = config_dir / "config.toml"
     cfg = tomllib.loads(config_file.read_text(encoding="utf-8"))
     cfg["experimental_minimal_harness_prompt"] = True
+    cfg["experimental_minimal_harness_keep"] = ["help"] if keep_help else ["surface"]
     config_file.write_text(tomli_w.dumps(cfg), encoding="utf-8")
 
     handler = HostRequestHandler(
@@ -203,5 +205,5 @@ async def test_minimal_harness_prompt_hides_packaged_self_help_skills_without_a_
 
     names = await _list(handler, SkillsListParams(cwd=str(tmp_path)))
 
-    assert "vibe:vibe" not in names
+    assert ("vibe:vibe" in names) is keep_help
     assert "desktop-feature:feature-skill" in names

@@ -147,6 +147,7 @@ from vibe.core.config.harness_files import HarnessFilesManager
 from vibe.core.config.layers.admin import AdminConfigLayer, enforced_keys
 from vibe.core.config.layers.environment import EnvironmentLayer
 from vibe.core.config.layers.managed import LocalManagedConfigLayer
+from vibe.core.config.models import StockPromptPart
 from vibe.core.config.orchestrator import ConfigOrchestrator, ConfigPatchValidationError
 from vibe.core.config.patch import AddOperationPatch
 from vibe.core.config.vibe_schema import DEFAULT_PROVIDERS, hidden_config_keys
@@ -563,8 +564,8 @@ class HostRequestHandler:
             config_orchestrator=orchestrator,
             builtin_plugin_roots=session_builtin_plugin_roots(
                 self._resolved_builtin_plugin_roots(),
-                minimal_harness_prompt=(
-                    orchestrator.config.experimental_minimal_harness_prompt
+                omit_help=(
+                    StockPromptPart.HELP in orchestrator.config.dropped_stock_parts
                 ),
             ),
             credentials=self._credentials,
@@ -1107,8 +1108,8 @@ class HostRequestHandler:
             config_orchestrator=orchestrator,
             builtin_plugin_roots=session_builtin_plugin_roots(
                 self._resolved_builtin_plugin_roots(),
-                minimal_harness_prompt=(
-                    orchestrator.config.experimental_minimal_harness_prompt
+                omit_help=(
+                    StockPromptPart.HELP in orchestrator.config.dropped_stock_parts
                 ),
             ),
             credentials=self._credentials,
