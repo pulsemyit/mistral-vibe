@@ -153,6 +153,7 @@ async def execute_mistral_completion(
                 follow_redirects=credential.follow_redirects,
                 headers=credential.headers,
                 response_hooks=response_hooks,
+                dead_connection_timeout_s=config.dead_connection_timeout_s,
             ),
         )
         sync_client: HttpClient | None = cast(HttpClient, UNUSED_SYNC_HTTP_CLIENT)
@@ -167,7 +168,9 @@ async def execute_mistral_completion(
                         use_system_trust_store=config.enable_system_trust_store,
                         client_certificate=config.client_certificate,
                     ),
-                    socket_options=keepalive_socket_options(),
+                    socket_options=keepalive_socket_options(
+                        dead_connection_timeout_s=config.dead_connection_timeout_s
+                    ),
                 ),
                 follow_redirects=credential.follow_redirects,
                 headers=dict(credential.headers),
