@@ -716,7 +716,10 @@ def _credential_required(
                 "Sign in to Vibe Desktop and retry."
             )
     return ProviderAuthRequired(
-        reason=auth_reason, provider=provider.name, message=message
+        reason=auth_reason,
+        provider=provider.name,
+        message=message,
+        unconnected=required.unconnected,
     )
 
 

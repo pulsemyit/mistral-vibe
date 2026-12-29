@@ -85,6 +85,9 @@ class ProviderAuthRequired:
     reason: ProviderAuthReason
     provider: str
     message: str
+    # With ``unavailable``: the check failed because no connection could be made,
+    # so it can pass once the network is back.
+    unconnected: bool = False
 
 
 type ProviderCredentialResult = ProviderCredentialSnapshot | ProviderAuthRequired

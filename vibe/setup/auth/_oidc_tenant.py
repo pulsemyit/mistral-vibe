@@ -353,7 +353,7 @@ class OidcTenantResolver:
             # A refusal (403, 404) or an answer this client cannot read fails
             # the same way again; only no answer at all may pass later.
             error = (
-                OidcDiscoveryFailed(message)
+                OidcDiscoveryFailed(message, unconnected=is_unconnected_oidc_error(exc))
                 if is_transient_oidc_error(exc)
                 else OidcError(message)
             )
@@ -451,6 +451,23 @@ def is_transient_oidc_error(error: Exception) -> bool:
     )
 
 
+def is_unconnected_oidc_error(error: Exception) -> bool:
+    """Whether an OIDC HTTP call could not connect at all, as without network.
+
+    The same reading as for a model call, and a connection that timed out: when
+    packets are dropped, nothing answers and the system reports no error.
+    """
+    if isinstance(error, httpx2.ConnectTimeout):
+        return True
+    if not isinstance(error, httpx2.ConnectError):
+        return False
+    from mistralai_vibe_local_harness.vibe.adapters._provider_failure import (
+        read_provider_failure,
+    )
+
+    return read_provider_failure(error).unconnected
+
+
 def _digest(id_token: str) -> str:
     return sha256(id_token.encode()).hexdigest()
 
@@ -482,6 +499,7 @@ __all__ = [
     "TenantSelection",
     "discover_tenant",
     "is_transient_oidc_error",
+    "is_unconnected_oidc_error",
     "list_oidc_tenants",
     "tenant_principal",
 ]

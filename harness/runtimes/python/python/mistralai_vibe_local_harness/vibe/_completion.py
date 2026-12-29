@@ -564,7 +564,13 @@ async def _wait_for_credential(
             logger.warning("Could not report the credential wait", exc_info=True)
 
     return await resolve_credential(
-        config.credentials, wait_s=config.credential_wait_s, notices=notice
+        config.credentials,
+        wait_s=config.credential_wait_s,
+        # As for the call itself, a retry budget of 0 turns this wait off too.
+        network_outage_wait_s=(
+            config.network_outage_wait_s if config.retry_max_elapsed_time_s > 0 else 0.0
+        ),
+        notices=notice,
     )
 
 

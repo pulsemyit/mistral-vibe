@@ -536,6 +536,8 @@ class LocalRuntimeAdapterConfig:
     # Seconds the computer is awake that a model call may spend waiting for the
     # network when it cannot connect to the provider at all, apart from
     # ``retry_max_elapsed_time_s`` and never less than it. 0 sets no separate wait.
+    # A credential that cannot be checked for lack of network is waited for as
+    # long, before the request and apart from the wait that follows it.
     network_outage_wait_s: float = 0.0
     # Seconds data sent on a model connection may stay unacknowledged before the
     # system closes it (``keepalive_socket_options``). 0 leaves that to the system.
@@ -549,6 +551,7 @@ class LocalRuntimeAdapterConfig:
     # with reason ``unavailable``) before the turn fails. Separate from
     # ``retry_max_elapsed_time_s``: no request has been sent yet. The last 5 s
     # are left for the last check, so a budget of 5 s or less fails at once.
+    # ``network_outage_wait_s`` replaces it while there is no network.
     credential_wait_s: float = 120.0
     # Verify provider certificates with the operating system's trust store (the
     # macOS Keychain, for example) instead of OpenSSL's default roots plus

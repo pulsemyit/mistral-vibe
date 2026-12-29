@@ -201,9 +201,17 @@ def registered_audience_alias(origin: str) -> RegisteredAudienceAlias | None:
 class OidcError(Exception):
     """A safe-to-display error from the isolated CLI experiment."""
 
-    def __init__(self, message: str, *, reason: OidcErrorReason | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason: OidcErrorReason | None = None,
+        unconnected: bool = False,
+    ) -> None:
         super().__init__(message)
         self.reason: OidcErrorReason | None = reason
+        # Whether it failed because no connection could be made.
+        self.unconnected = unconnected
 
 
 def _oidc_config_from_env() -> OidcConfig:

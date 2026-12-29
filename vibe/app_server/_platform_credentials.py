@@ -552,7 +552,8 @@ class ConnectionPlatformCredentialProvider:
                     "transient"
                     if isinstance(exc, OidcDiscoveryFailed)
                     else "reauthentication_required"
-                )
+                ),
+                unconnected=exc.unconnected,
             )
         finally:
             if generation == self._generation:

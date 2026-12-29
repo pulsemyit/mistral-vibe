@@ -181,6 +181,8 @@ class PlatformCredentialRequired:
         "credential_unavailable",
     ]
     observed_revision: str | None = None
+    # With ``transient``: no connection could be made, so the network is down.
+    unconnected: bool = False
 
 
 type PlatformCredentialResult = PlatformCredentialSnapshot | PlatformCredentialRequired
