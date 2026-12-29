@@ -783,8 +783,7 @@ def short_credential_wait(monkeypatch: pytest.MonkeyPatch) -> None:
 
     wait = _credential_wait.resolve_credential
 
-    async def resolve(credentials: Any, *, wait_s: float, notices: Any) -> Any:
-        del wait_s
+    async def resolve(credentials: Any, *, notices: Any, **_waits: float) -> Any:
         return await wait(credentials, wait_s=4.0, notices=notices)
 
     monkeypatch.setattr(_credential_wait, "_CHECK_S", 0.5)

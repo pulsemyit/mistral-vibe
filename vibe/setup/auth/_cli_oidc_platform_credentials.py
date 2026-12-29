@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict
 from collections.abc import Callable
+from dataclasses import dataclass
 from hashlib import sha256
 import threading
 import time
@@ -55,6 +56,12 @@ _MAX_WITHHELD_REVISIONS = 64
 type _Withheld = Literal["rejected", "unauthorized_after_refresh"]
 
 
+@dataclass(frozen=True, slots=True)
+class _FailedRefresh:
+    at: float
+    unconnected: bool
+
+
 class CliOidcPlatformCredentialProvider:
     def __init__(
         self,
@@ -88,11 +95,11 @@ class CliOidcPlatformCredentialProvider:
         self._withheld_after_refresh: OrderedDict[str, None] = OrderedDict()
         # Revisions rejected with 401 whose refresh failed transiently (sleep /
         # offline), keyed per destination like ``_withheld`` and storing the
-        # timestamp of the last failed attempt: retried on a later ``resolve()``
+        # last failed attempt: retried on a later ``resolve()``
         # once the cooldown passes instead of permanently withholding the token,
         # returning the refused revision unchanged, or queuing concurrent retries.
         self._pending_refresh: OrderedDict[
-            tuple[PlatformCredentialTarget, str], float
+            tuple[PlatformCredentialTarget, str], _FailedRefresh
         ] = OrderedDict()
         self._clock = clock
         # The revision the last refresh minted to replace a refused token, and
@@ -142,25 +149,31 @@ class CliOidcPlatformCredentialProvider:
             self._withheld_after_refresh.popitem(last=False)
 
     def _remember_pending_refresh(
-        self, target: PlatformCredentialTarget, revision: str
+        self, target: PlatformCredentialTarget, revision: str, *, unconnected: bool
     ) -> None:
         key = (target, revision)
-        self._pending_refresh[key] = self._clock()
+        self._pending_refresh[key] = _FailedRefresh(self._clock(), unconnected)
         self._pending_refresh.move_to_end(key)
         while len(self._pending_refresh) > _MAX_WITHHELD_REVISIONS:
             self._pending_refresh.popitem(last=False)
 
-    def _pending_refresh_recent(
+    def _recent_failed_refresh(
         self, key: tuple[PlatformCredentialTarget, str], *, waited_since: float
-    ) -> bool:
+    ) -> PlatformCredentialRequired | None:
         last_attempt = self._pending_refresh.get(key)
         if last_attempt is None:
-            return False
+            return None
         # Skip refreshing if another caller already tried while we waited for
         # ``_reject_lock`` or if the last failed attempt was within the cooldown.
-        return (
-            last_attempt >= waited_since
-            or self._clock() < last_attempt + _PENDING_REFRESH_COOLDOWN_S
+        if (
+            last_attempt.at < waited_since
+            and self._clock() >= last_attempt.at + _PENDING_REFRESH_COOLDOWN_S
+        ):
+            return None
+        return PlatformCredentialRequired(
+            reason="transient",
+            observed_revision=key[1],
+            unconnected=last_attempt.unconnected,
         )
 
     async def resolve(
@@ -196,7 +209,8 @@ class CliOidcPlatformCredentialProvider:
                     "transient"
                     if _is_transient_oidc_failure(exc)
                     else "reauthentication_required"
-                )
+                ),
+                unconnected=exc.unconnected,
             )
         except OidcStorageError:
             return PlatformCredentialRequired(reason="missing")
@@ -392,10 +406,8 @@ class CliOidcPlatformCredentialProvider:
                     reason="unauthorized_after_refresh",
                     observed_revision=observed.revision,
                 )
-            if self._pending_refresh_recent(key, waited_since=waited_since):
-                return PlatformCredentialRequired(
-                    reason="transient", observed_revision=observed.revision
-                )
+            if failed := self._recent_failed_refresh(key, waited_since=waited_since):
+                return failed
             current = await self._resolve_without_discovery_recovery(target)
             if (
                 isinstance(current, PlatformCredentialSnapshot)
@@ -424,10 +436,8 @@ class CliOidcPlatformCredentialProvider:
             self._sync_session_generation()
             if key not in self._pending_refresh:
                 return await self._resolve_without_discovery_recovery(target)
-            if self._pending_refresh_recent(key, waited_since=waited_since):
-                return PlatformCredentialRequired(
-                    reason="transient", observed_revision=revision
-                )
+            if failed := self._recent_failed_refresh(key, waited_since=waited_since):
+                return failed
             current = await self._resolve_without_discovery_recovery(target)
             if (
                 isinstance(current, PlatformCredentialSnapshot)
@@ -452,9 +462,13 @@ class CliOidcPlatformCredentialProvider:
                 # pending refresh so the next ``resolve()`` retries refresh and
                 # reports ``transient`` while offline instead of permanently
                 # withholding the token or returning it unchanged.
-                self._remember_pending_refresh(target, revision)
+                self._remember_pending_refresh(
+                    target, revision, unconnected=exc.unconnected
+                )
                 return PlatformCredentialRequired(
-                    reason="transient", observed_revision=revision
+                    reason="transient",
+                    observed_revision=revision,
+                    unconnected=exc.unconnected,
                 )
             # Expired session or revoked refresh token: withhold and ask to sign
             # in again.

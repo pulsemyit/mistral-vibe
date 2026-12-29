@@ -1975,8 +1975,10 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
             "to the provider at all: name lookup failed, connection refused or "
             "network unreachable. This wait is apart from "
             "api_retry_max_elapsed_time and never shorter; that budget at 0 turns "
-            "both off. A reply already started and an error the provider answers "
-            "keep their own rules. 0 sets no separate wait. Unified harness only."
+            "both off. A sign-in that cannot be renewed for lack of network is "
+            "waited for as long. A reply already started and an error the provider "
+            "answers keep their own rules. 0 sets no separate wait. Unified harness "
+            "only."
         ),
     )
     api_dead_connection_timeout: Annotated[float, WithReplaceMerge()] = Field(

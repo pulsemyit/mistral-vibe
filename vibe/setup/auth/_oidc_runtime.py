@@ -21,7 +21,10 @@ from vibe.setup.auth._oidc_service import (
     _id_token_is_fresh,
     _id_token_revision,
 )
-from vibe.setup.auth._oidc_tenant import is_transient_oidc_error
+from vibe.setup.auth._oidc_tenant import (
+    is_transient_oidc_error,
+    is_unconnected_oidc_error,
+)
 from vibe.utils.http import VibeAsyncHTTPClient, build_ssl_context
 
 _WORKSPACE_PAGE_SIZE = 100
@@ -270,6 +273,7 @@ def _resolve_id_token_impl(*, rejected_revision: str | None = None) -> tuple[str
                 raise OidcError(
                     "OIDC credential resolution temporarily unavailable; retry later",
                     reason="network_error",
+                    unconnected=is_unconnected_oidc_error(exc),
                 ) from None
             raise OidcError(
                 "OIDC credential resolution failed; explicitly re-login"

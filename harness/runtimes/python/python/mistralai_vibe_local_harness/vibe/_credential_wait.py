@@ -9,6 +9,9 @@ used, and every other reason fails the call as it always has.
 
 The wait has its own budget, separate from the provider retry budget: no
 request has been sent yet, so there is nothing for the provider to retry.
+A check that failed for lack of network is waited for on another budget, the
+one of a model call that cannot connect to its provider
+(``network_outage_wait_s``), when the Host sets one.
 
 The budget counts the time the computer is awake. It is measured with
 ``time.monotonic``, which is also the clock the event loop's timers use. On
@@ -39,6 +42,7 @@ from mistralai_vibe_local_harness.vibe._runtime_config import (
     ProviderRetry,
     ProviderRetryObserver,
 )
+from mistralai_vibe_local_harness.vibe.adapters._retry import NETWORK_WAIT_DETAIL
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +65,7 @@ async def resolve_credential(
     credentials: ProviderCredentialProvider,
     *,
     wait_s: float,
+    network_outage_wait_s: float = 0.0,
     notices: ProviderRetryObserver,
 ) -> ProviderCredentialResult:
     """Resolve the credential, waiting up to ``wait_s`` awake seconds while
@@ -78,6 +83,10 @@ async def resolve_credential(
     stopped answering after a wake must not hold the turn past its budget. The
     waits stop ``_CHECK_S`` before the budget, so the last check has that long
     to answer, and a budget shorter than that does not wait at all.
+
+    With ``network_outage_wait_s``, the time spent after an answer that is
+    ``unconnected`` counts on that budget instead, never shorter than ``wait_s``,
+    so an outage and an owner that does not answer do not spend each other's.
     """
     credential = await credentials.resolve()
     if not _unavailable(credential):
@@ -85,14 +94,30 @@ async def resolve_credential(
     # The budget starts with the first ``unavailable`` answer: a ready
     # credential, the common case, reads no clock.
     started = time.monotonic()
+    outage_budget_s = max(network_outage_wait_s, wait_s)
+    outage_s = 0.0
     attempt = 0
     announced = False
     try:
         while True:
-            remaining_s = wait_s - (time.monotonic() - started)
-            # Within the last ``_CHECK_S``, the check just made was the last.
-            if not _unavailable(credential) or remaining_s <= _CHECK_S:
+            if not _unavailable(credential):
                 break
+            round_started = time.monotonic()
+            unconnected = network_outage_wait_s > 0 and _unconnected(credential)
+            remaining_s = (
+                outage_budget_s - outage_s
+                if unconnected
+                else wait_s - (round_started - started - outage_s)
+            )
+            # Within the last ``_CHECK_S``, the check just made was the last.
+            if remaining_s <= _CHECK_S:
+                break
+            if unconnected and outage_s == 0:
+                logger.warning(
+                    "Cannot check the provider credential without network: "
+                    "waiting up to %.0fs for it",
+                    outage_budget_s,
+                )
             attempt += 1
             delay_s = min(_backoff_delay_s(attempt), remaining_s - _CHECK_S)
             logger.info(
@@ -103,7 +128,9 @@ async def resolve_credential(
             await notices(
                 ProviderRetry(
                     category="connection",
-                    detail=CREDENTIAL_WAIT_DETAIL,
+                    detail=(
+                        NETWORK_WAIT_DETAIL if unconnected else CREDENTIAL_WAIT_DETAIL
+                    ),
                     delay_s=delay_s,
                     retry_attempt=attempt,
                 )
@@ -111,8 +138,12 @@ async def resolve_credential(
             announced = True
             await sleep(delay_s)
             credential = await _check_again(
-                credentials, credential, timeout_s=wait_s - (time.monotonic() - started)
+                credentials,
+                credential,
+                timeout_s=remaining_s - (time.monotonic() - round_started),
             )
+            if unconnected:
+                outage_s += time.monotonic() - round_started
     finally:
         if announced:
             await notices(None)
@@ -150,6 +181,10 @@ def _unavailable(credential: ProviderCredentialResult) -> bool:
         isinstance(credential, ProviderAuthRequired)
         and credential.reason == "unavailable"
     )
+
+
+def _unconnected(credential: ProviderCredentialResult) -> bool:
+    return isinstance(credential, ProviderAuthRequired) and credential.unconnected
 
 
 def _backoff_delay_s(attempt: int) -> float:
