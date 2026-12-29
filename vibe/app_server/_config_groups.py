@@ -15,6 +15,7 @@ SETTING_GROUPS: tuple[tuple[str, str, frozenset[str]], ...] = (
         "Which models run, their providers and context limits",
         frozenset({
             "active_model",
+            "require_active_model",
             "providers",
             "models",
             "allowed_models",

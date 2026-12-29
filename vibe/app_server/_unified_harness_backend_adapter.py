@@ -389,7 +389,11 @@ from vibe.app_server._mcp_apps import (
 from vibe.app_server._mcp_auth import MCPAuthenticationService
 from vibe.app_server._mcp_naming import TargetMcpAuthRequiredSignal
 from vibe.app_server._model import ProtocolModel, validate_backend_wire, validate_wire
-from vibe.app_server._model_catalog_service import ModelCatalogKey, ModelCatalogService
+from vibe.app_server._model_catalog_service import (
+    MODEL_CATALOG_FETCH_TIMEOUT_S,
+    ModelCatalogKey,
+    ModelCatalogService,
+)
 from vibe.app_server._narration import NarrationContext, NarrationService
 from vibe.app_server._open_options import (
     admissible_open_options,
@@ -2451,6 +2455,9 @@ _MCP_DESCRIPTOR_REFRESH_AFTER_S: Final = 6 * 60 * 60
 # fetch unlocks it, but a hung endpoint must not hold the turn, or the loops
 # behind it.
 _LOCKED_MODEL_REFETCH_WAIT_S: Final = 2.0
+# With ``require_active_model``, the pause before each new fetch of the model
+# catalog. Each fetch is bounded by ``MODEL_CATALOG_FETCH_TIMEOUT_S``.
+_REQUIRED_MODEL_REFETCH_DELAYS_S: Final = (0.0, 2.0, 5.0)
 # The sweep needs every match before it can merge, sort and filter pins, so it
 # asks for them in one call.
 _SESSION_LISTING_PAGE = sys.maxsize
@@ -19493,7 +19500,76 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         except Exception as exc:
             logger.exception("Failed to load the remote values before a turn")
             _report(exc, "load_remote_values_before_turn")
+        await self._require_chosen_model(reserved_turn=reserved_turn)
         self._require_runnable_active_model()
+
+    async def _require_chosen_model(self, *, reserved_turn: bool) -> None:
+        """With ``require_active_model``, refuse a non-interactive run's turn
+        on the default model that replaced a missing choice, once a few more
+        fetches of the catalog did not bring that choice.
+        """
+        config = self._context.config_orchestrator.config
+        if (
+            self._scheduled_loops_enabled
+            or not config.require_active_model
+            or not (model := config.missing_active_model)
+        ):
+            return
+        if not config.enable_model_catalog:
+            cause = "no configured model has this name, and the model list is off"
+        elif await self._refetch_chosen_model(reserved_turn=reserved_turn):
+            cause = "the model list does not offer it"
+        else:
+            cause = "the model list could not be loaded"
+        if not self._context.config_orchestrator.config.missing_active_model:
+            return
+        raise SessionBackendError(
+            ProtocolErrorCode.NOT_FOUND,
+            f"Model '{model}' is not available: {cause}. Stopped before the first"
+            " request because require_active_model is on.",
+            {"reason": "active_model_missing", "model": model},
+        )
+
+    async def _refetch_chosen_model(self, *, reserved_turn: bool) -> bool:
+        """Fetch the catalog until it brings the chosen model, a fetch answers
+        without it, or the attempts run out. Answers whether one answered.
+        """
+        context = self._context
+
+        async def refetch() -> bool:
+            key = await ModelCatalogKey.of(
+                context.config_orchestrator.config, context.platform_credentials
+            )
+            if key is None:
+                return False
+            return await context.model_catalog_service.refresh(key) is not None
+
+        async def arrived() -> bool:
+            try:
+                await self._load_model_catalog(
+                    reserved_turn=reserved_turn, strict=False
+                )
+            except Exception as exc:
+                logger.exception("Failed to apply the model catalog to config")
+                _report(exc, "apply_model_catalog")
+            return not context.config_orchestrator.config.missing_active_model
+
+        # The fetch the session opened with may only be slow: past the cap that
+        # held the start, it is let finish rather than asked again.
+        if (opening := self._model_catalog_fetch) is not None:
+            await asyncio.wait({opening.task}, timeout=MODEL_CATALOG_FETCH_TIMEOUT_S)
+            if await arrived():
+                return True
+        for delay in _REQUIRED_MODEL_REFETCH_DELAYS_S:
+            await asyncio.sleep(delay)
+            answered = False
+            with contextlib.suppress(TimeoutError):
+                answered = await asyncio.wait_for(
+                    refetch(), MODEL_CATALOG_FETCH_TIMEOUT_S
+                )
+            if await arrived() or answered:
+                return True
+        return False
 
     def _require_runnable_active_model(self) -> None:
         """Refuse a turn on a model listed only so the picker can upsell it.

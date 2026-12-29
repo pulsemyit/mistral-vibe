@@ -200,6 +200,7 @@ built-in tool's settings, for an editor to validate `config.toml` against.
 ```toml
 # Model selection
 active_model = "mistral-large-4-0"  # Model alias to pin; omit or set "" to follow the model catalog's recommended default
+require_active_model = false        # In a non-interactive run (`vibe -p`), when active_model is missing (the model list did not load, or does not offer it), fetch the list again up to 3 times, for about a minute at most, then stop with an error before the first request instead of running the default model. No effect in an interactive session, with no active_model, or on a model your config defines
 
 # UI preferences
 theme = "auto"  # Follow terminal background, then OS light/dark preference
