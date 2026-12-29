@@ -423,6 +423,7 @@ def _generic_http_client(
                 client_certificate=config.client_certificate,
                 follow_redirects=credential.follow_redirects,
                 response_hooks=response_hooks,
+                dead_connection_timeout_s=config.dead_connection_timeout_s,
             ),
         )
     return cast(
@@ -440,7 +441,9 @@ def _generic_http_client(
                     max_connections=10,
                     keepalive_expiry=MODEL_HTTP_KEEPALIVE_EXPIRY_SECONDS,
                 ),
-                socket_options=keepalive_socket_options(),
+                socket_options=keepalive_socket_options(
+                    dead_connection_timeout_s=config.dead_connection_timeout_s
+                ),
             ),
             follow_redirects=credential.follow_redirects,
             # Mistral-hosted models reached through the generic (OpenAI-compatible)

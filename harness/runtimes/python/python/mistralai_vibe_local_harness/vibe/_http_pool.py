@@ -129,21 +129,29 @@ class HttpTransportPool:
     def _entries(self) -> Any:
         return self._core._entries
 
-    def _socket_options(self) -> tuple[tuple[int, int, int], ...]:
+    def _socket_options(
+        self, dead_connection_timeout_s: float = 0.0
+    ) -> tuple[tuple[int, int, int], ...]:
         return keepalive_socket_options(
             idle_seconds=self._policy.keepalive_idle_seconds,
             interval_seconds=self._policy.keepalive_interval_seconds,
             probes=self._policy.keepalive_probes,
+            dead_connection_timeout_s=dead_connection_timeout_s,
         )
 
     def _build_transport(
-        self, proxies: Mapping[str, str], ssl_context: Any, limits: httpx2.Limits
+        self,
+        proxies: Mapping[str, str],
+        ssl_context: Any,
+        limits: httpx2.Limits,
+        *,
+        dead_connection_timeout_s: float = 0.0,
     ) -> httpx2.AsyncBaseTransport:
         return env_proxy_transport(
             proxies=proxies,
             verify=ssl_context,
             limits=limits,
-            socket_options=self._socket_options(),
+            socket_options=self._socket_options(dead_connection_timeout_s),
         )
 
     @asynccontextmanager
@@ -191,14 +199,20 @@ class HttpTransportPool:
         headers: Mapping[str, str] | None = None,
         response_hooks: Sequence[ResponseHook] = (),
         limits: httpx2.Limits | None = None,
+        dead_connection_timeout_s: float = 0.0,
     ) -> AsyncIterator[ScopedAsyncClient]:
+        ssl_key = ssl_cache_key(
+            use_system_trust_store=use_system_trust_store,
+            client_certificate=client_certificate,
+        )
         entry, owned = await self._core.acquire(
             http_module=httpx2,
             pool_class=pool_class,
-            ssl_key=ssl_cache_key(
-                use_system_trust_store=use_system_trust_store,
-                client_certificate=client_certificate,
-            ),
+            # The pool is shared: sessions with another timeout get their own
+            # transport, since the timeout is set on each connection it opens.
+            ssl_key=(ssl_key, dead_connection_timeout_s)
+            if dead_connection_timeout_s
+            else ssl_key,
             build_ssl=partial(
                 build_ssl_context,
                 use_system_trust_store=use_system_trust_store,
@@ -207,7 +221,10 @@ class HttpTransportPool:
             read_proxies=partial(
                 proxy_settings, ttl_seconds=self._policy.system_proxies_ttl_seconds
             ),
-            build_transport=self._build_transport,
+            build_transport=partial(
+                self._build_transport,
+                dead_connection_timeout_s=dead_connection_timeout_s,
+            ),
             limits=limits,
             with_client=True,
         )

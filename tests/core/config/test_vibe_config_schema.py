@@ -182,6 +182,13 @@ def test_the_network_outage_wait_is_off_by_default_and_bounded() -> None:
             VibeConfigSchema(api_network_outage_wait=unbounded)
 
 
+def test_the_dead_connection_timeout_is_off_by_default_and_bounded() -> None:
+    assert VibeConfigSchema().api_dead_connection_timeout == 0.0
+    for unbounded in (-1.0, 86_401.0, float("inf"), float("nan")):
+        with pytest.raises(ValidationError):
+            VibeConfigSchema(api_dead_connection_timeout=unbounded)
+
+
 def test_compaction_and_output_limits_default_on() -> None:
     config = VibeConfigSchema()
     assert config.compaction_reasoning_limit_tokens == 32_000

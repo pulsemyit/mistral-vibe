@@ -104,6 +104,7 @@ def keepalive_socket_options(
     idle_seconds: int | None = None,
     interval_seconds: int | None = None,
     probes: int | None = None,
+    dead_connection_timeout_s: float = 0.0,
 ) -> tuple[SocketOption, ...]:
     """TCP keepalive options that close a connection whose peer stopped answering.
 
@@ -113,6 +114,14 @@ def keepalive_socket_options(
     without traffic, and closes it after ``probes`` probes ``interval_seconds``
     apart that get no answer. A peer that is alive answers the probes, however
     long its response takes.
+
+    The system does not probe while data it sent waits for an acknowledgement: it
+    sends that data again, on Linux for about 15 minutes. A request written on a
+    kept connection after the network went away is in that case. With
+    ``dead_connection_timeout_s``, Linux closes the connection once sent data
+    stayed unacknowledged for that long. Linux then also closes an idle
+    connection on that delay instead of the count of ``probes``. macOS has a
+    similar option, which Python does not name, so nothing is set there.
 
     Platforms name these options differently and can reject one of them. HTTPX2
     sets the options after it connects, and a rejected option fails the
@@ -130,6 +139,11 @@ def keepalive_socket_options(
     ):
         if (option := getattr(socket, name, None)) is not None:
             candidates.append((socket.IPPROTO_TCP, option, value))
+    if dead_connection_timeout_s > 0 and (
+        (option := getattr(socket, "TCP_USER_TIMEOUT", None)) is not None
+    ):
+        timeout_ms = max(1, round(dead_connection_timeout_s * 1000))
+        candidates.append((socket.IPPROTO_TCP, option, timeout_ms))
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         return tuple(option for option in candidates if _accepts(probe, option))
 

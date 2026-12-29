@@ -537,6 +537,9 @@ class LocalRuntimeAdapterConfig:
     # network when it cannot connect to the provider at all, apart from
     # ``retry_max_elapsed_time_s`` and never less than it. 0 sets no separate wait.
     network_outage_wait_s: float = 0.0
+    # Seconds data sent on a model connection may stay unacknowledged before the
+    # system closes it (``keepalive_socket_options``). 0 leaves that to the system.
+    dead_connection_timeout_s: float = 0.0
     # How old a model call may get, asleep time included, before a sleep of the
     # computer stops restarting ``retry_max_elapsed_time_s``: a turn survives a
     # night with the lid closed, not a week.
@@ -662,6 +665,8 @@ class LocalRuntimeAdapterConfig:
             raise ValueError("credential_wait_s must not be negative")
         if self.network_outage_wait_s < 0:
             raise ValueError("network_outage_wait_s must not be negative")
+        if self.dead_connection_timeout_s < 0:
+            raise ValueError("dead_connection_timeout_s must not be negative")
         if self.retry_max_time_with_sleep_s < 0:
             raise ValueError("retry_max_time_with_sleep_s must not be negative")
         if self.subagent_max_children is not None and self.subagent_max_children < 1:
@@ -852,6 +857,7 @@ _LOCAL_RUNTIME_ADAPTER_BEHAVIOR_FIELDS = frozenset({
     "retry_max_elapsed_time_s",
     "retry_long_replies",
     "network_outage_wait_s",
+    "dead_connection_timeout_s",
     "retry_max_time_with_sleep_s",
     "credential_wait_s",
     "enable_system_trust_store",

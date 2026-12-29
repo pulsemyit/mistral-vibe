@@ -1979,6 +1979,21 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
             "keep their own rules. 0 sets no separate wait. Unified harness only."
         ),
     )
+    api_dead_connection_timeout: Annotated[float, WithReplaceMerge()] = Field(
+        default=0.0,
+        ge=0,
+        le=86_400,
+        allow_inf_nan=False,
+        description=(
+            "Seconds a request sent to the provider may stay unacknowledged by "
+            "the network before the connection counts as dead and the call is "
+            "retried, for example 60. A model that thinks silently is not "
+            "affected: its server still acknowledges what it receives. A short "
+            "delay also cuts connections that a brief network loss would have "
+            "spared. Behind a proxy, only the connection to the proxy is watched. "
+            "0 leaves the delay to the system. Linux and unified harness only."
+        ),
+    )
     max_goal_token_budget: Annotated[int | None, WithReplaceMerge()] = Field(
         default=None,
         gt=0,

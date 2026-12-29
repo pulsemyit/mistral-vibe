@@ -1805,6 +1805,8 @@ async def test_switching_agent_keeps_the_desktop_surface_block(
         ("api_stream_idle_timeout", "stream_idle_timeout_s", 600.0, 600.0),
         ("api_network_outage_wait", "network_outage_wait_s", None, 0.0),
         ("api_network_outage_wait", "network_outage_wait_s", 1800.0, 1800.0),
+        ("api_dead_connection_timeout", "dead_connection_timeout_s", None, 0.0),
+        ("api_dead_connection_timeout", "dead_connection_timeout_s", 60.0, 60.0),
     ],
 )
 async def test_unified_network_limits_follow_config(
@@ -1819,7 +1821,8 @@ async def test_unified_network_limits_follow_config(
 ) -> None:
     """The stream idle limit is 300 seconds unless ``api_stream_idle_timeout`` sets
     another; 0 leaves it unset, so the harness uses ``api_timeout`` instead. The
-    wait for a lost network is ``api_network_outage_wait``, 0 by default.
+    wait for a lost network is ``api_network_outage_wait``, 0 by default, and so is
+    ``api_dead_connection_timeout``.
     """
     pytest.importorskip("mistralai_vibe_local_harness.vibe")
     from vibe.app_server._unified_harness_backend_adapter import UnifiedSessionSettings
