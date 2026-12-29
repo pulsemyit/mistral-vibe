@@ -15,7 +15,8 @@ from vibe.utils import AgentEntrypoint
 
 
 @pytest.mark.parametrize(
-    "variant", ["cli", "cli_2026-07_v2", "cli_2026-08_v3", "cli_ml4_2026-10_v2"]
+    "variant",
+    ["cli", "cli_condensed", "cli_2026-07_v2", "cli_2026-08_v3", "cli_ml4_2026-10_v2"],
 )
 @pytest.mark.parametrize("base", [None, "Custom agent instructions."])
 def test_local_desktop_file_guidance_preserves_the_selected_prompt(
