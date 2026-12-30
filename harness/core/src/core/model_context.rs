@@ -288,7 +288,8 @@ impl ModelContext {
     /// sent again they fail every later Turn. They include the answer's own, a tool
     /// result's, and a context message's or steering's that arrived before the Turn's input.
     /// Replacing keeps the message count, as `replace_rejected_turn_input` does.
-    pub(crate) fn omit_images_since_last_answer(&mut self) {
+    /// Returns whether it replaced an image.
+    pub(crate) fn omit_images_since_last_answer(&mut self) -> bool {
         // shortcut: with no answer left (a compaction that reduces the Turn's reply leaves
         // none), images an earlier request held are replaced too; track the accepted prefix if
         // users report lost images.
@@ -304,6 +305,7 @@ impl ModelContext {
         if replaced {
             self.mark_replaced();
         }
+        replaced
     }
 
     /// Restores the count of trailing messages waiting for the next Turn from a checkpoint.

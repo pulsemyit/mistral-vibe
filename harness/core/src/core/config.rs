@@ -114,6 +114,12 @@ pub(crate) struct TurnSettings {
     /// Omitted when off, so settings without it serialize unchanged.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub note_repeated_tool_failures: bool,
+    /// Whether a Turn goes on when the provider cannot read an image: the images it
+    /// never accepted are replaced, then the model is called again, at most 3 times a
+    /// Turn. Without one to replace, the Turn fails. Omitted when off, so settings without it serialize
+    /// unchanged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub continue_after_unreadable_image: bool,
     #[serde(default, skip_serializing_if = "OutputLimitRecovery::is_disabled")]
     pub output_limit_recovery: OutputLimitRecovery,
 }

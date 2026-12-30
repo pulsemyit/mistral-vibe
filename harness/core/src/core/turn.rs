@@ -638,9 +638,62 @@ fn finish_agent_completion(
                 }
             };
         }
-        Err(error) => CompletionEvent::Failed { action_id, error },
+        Err(error) => {
+            // Each new call needs an image replaced, and the request it sends holds
+            // none of those: the same request is never sent twice. The limit stops a
+            // model that reads the same image again and again.
+            if continues_after_unreadable_image(state, &error)
+                && state.context.omit_images_since_last_answer()
+            {
+                return call_again_without_images(state, action_id);
+            }
+            CompletionEvent::Failed { action_id, error }
+        }
     };
     apply_completion_event(state, event, determinism)
+}
+
+/// The most calls one Turn makes again after an unreadable image.
+const MAX_UNREADABLE_IMAGE_RETRIES: u32 = 3;
+
+fn continues_after_unreadable_image(state: &HarnessState, error: &ProtocolError) -> bool {
+    state.config().settings.turn.continue_after_unreadable_image
+        && state
+            .active()
+            .is_some_and(|active| active.unreadable_image_retries < MAX_UNREADABLE_IMAGE_RETRIES)
+        && error.code == IMAGE_REJECTED_REQUEST
+        && !error.retryable
+}
+
+/// What the model reads before the call made again. A constant, as the omitted-image
+/// notes: the user never reads it.
+const UNREADABLE_IMAGE_FEEDBACK: &str = "<system>The model provider could not read an image, \
+so the images added since your last reply were removed. Go on without them, and say that an \
+image could not be read.</system>";
+
+/// Discards the refused call and makes the next one in the same Turn. The added note
+/// also gives that call its own Action ID, which derives from the message count.
+/// The refused call returned no reply, so it counts no iteration and no usage.
+fn call_again_without_images(
+    state: &mut HarnessState,
+    action_id: String,
+) -> Result<Outcome, CoreError> {
+    let mut outcome = Outcome::quiet();
+    outcome.observe(Observation::AgentCompletionCandidateDiscarded {
+        turn_id: active_turn_id(state)?.to_string(),
+        action_id,
+        cause: CandidateDiscardCause::Retry,
+    });
+    state.require_active_mut()?.unreadable_image_retries += 1;
+    let context = state.take_context_unless_steering_waits()?;
+    state.context.extend_current_turn(context);
+    state
+        .context
+        .push_in_current_turn(StoredMessage::injected(Message::user(vec![
+            ContentBlock::text(UNREADABLE_IMAGE_FEEDBACK),
+        ])));
+    let action = continue_active_turn(state)?;
+    Ok(outcome.after(outcome_for_action(state, action)?))
 }
 
 fn apply_lifecycle_hook_resolution(
@@ -1328,6 +1381,7 @@ fn start_turn(
         model_input_ready: false,
         output_limit_retries: 0,
         text_tool_call_retries: 0,
+        unreadable_image_retries: 0,
         output_type,
         delivered_steering: 0,
         input_reduced: false,
@@ -1438,6 +1492,7 @@ fn commit_turn(
         model_input_ready: true,
         output_limit_retries: 0,
         text_tool_call_retries: 0,
+        unreadable_image_retries: 0,
         output_type,
         delivered_steering: 0,
         input_reduced: false,

@@ -8029,6 +8029,8 @@ def _approval_action(turn_id: str) -> Any:
         ("images_not_supported", TurnErrorCode.IMAGES_NOT_SUPPORTED),
         ("modality_not_supported", TurnErrorCode.IMAGES_NOT_SUPPORTED),
         ("model_stream_failed", TurnErrorCode.BACKEND_ERROR),
+        # Core acts on this code; clients see the failed request it is.
+        ("completion_image_rejected", TurnErrorCode.BACKEND_ERROR),
         # Not BACKEND_ERROR: that code is retryable, and a refused key is not.
         ("model_unauthorized", TurnErrorCode.INVALID_API_KEY),
         # Not INVALID_API_KEY: the sign-in was not refused, only not checked.

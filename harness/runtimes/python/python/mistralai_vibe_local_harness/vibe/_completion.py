@@ -1228,6 +1228,9 @@ def _stream_failure(failure: ProviderFailure, model: str) -> tuple[str, str]:
             f"Model `{model}` does not accept images. Switch with /model, or set "
             "supports_images = false for this model in your config."
         )
+    # Core replaces the images no accepted request held, so later requests work.
+    if _cannot_read_image(failure):
+        return "completion_image_rejected", failure.message
     # A refused payment holds until the account can pay again, so another
     # attempt fails the same way. The provider's own sentence says why and when
     # that changes; the status line and raw body around it would bury it.
@@ -1256,6 +1259,25 @@ def _refuses_image_input(failure: ProviderFailure) -> bool:
 
 # Mistral's sentence: "Image input is not enabled for this model".
 _IMAGE_INPUT_REFUSAL = "image input is not enabled"
+
+
+def _cannot_read_image(failure: ProviderFailure) -> bool:
+    """Whether the provider refused the request because it cannot read an image.
+
+    The sentence is required: nothing says Mistral's code 3310 is kept for this
+    refusal. A type that says otherwise rules it out.
+    """
+    return (
+        failure.response is not None
+        and failure.response.status == HTTPStatus.BAD_REQUEST
+        and failure.error_type in {None, "invalid_request_file"}
+        and failure.explanation is not None
+        and _UNREADABLE_IMAGE_REFUSAL in failure.explanation.lower()
+    )
+
+
+# Mistral's sentence: "Image, '...', could not be loaded as a valid image. ...".
+_UNREADABLE_IMAGE_REFUSAL = "could not be loaded as a valid image"
 
 
 def _payment_refusal_details(failure: ProviderFailure) -> JsonObject:

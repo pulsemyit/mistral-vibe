@@ -269,6 +269,7 @@ keep_timed_out_commands = false   # A shell command still running at its timeout
 output_limit_retries = 6          # Answers cut off at the output limit that a turn retries with feedback; 0 ends the turn on the first
 stop_repeated_reasoning = false   # true stops a reply whose reasoning keeps repeating the same long passage word for word and asks for another one, within output_limit_retries; then the turn ends with a message
 repeated_tool_failure_note = false # true adds a note to a tool result when the same call, with the same arguments, failed twice in a row the same way; nothing is blocked
+continue_after_unreadable_image = false # An image the provider cannot read is always replaced with a note, so later turns work; true also calls the model again in the same turn, at most 3 times a turn, instead of ending it
 agent_max_output_tokens = 0       # Output cap sent as max_tokens on every agent and subagent request, on any provider, held to the model's max output and to the window's room above the compaction threshold; 0 sends one only where the provider requires one (the model's max_output_tokens)
 compaction_max_output_tokens = 0  # Output cap sent as max_tokens on every compaction request, on any provider, held the same way; 0 sends one only where the provider requires one
 # max_goal_token_budget = 2000000 # Optional, > 0: highest token budget a /goal may set, and the budget of a goal set without one; unset allows any budget and a goal without one

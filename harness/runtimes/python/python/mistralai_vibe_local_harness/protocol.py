@@ -499,6 +499,10 @@ class RustTurnSettings(RustProtocolModel):
     note_repeated_tool_failures: bool = Field(
         default=False, exclude_if=lambda value: not value
     )
+    # Omitted while off, as Core omits it.
+    continue_after_unreadable_image: bool = Field(
+        default=False, exclude_if=lambda value: not value
+    )
     # Omitted while disabled, as Core omits it, so configs and digests recorded
     # before the setting existed still match.
     output_limit_recovery: RustOutputLimitRecovery = Field(
