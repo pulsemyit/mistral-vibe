@@ -85,7 +85,6 @@ _DEFAULT_LAYOUT = _VariantLayout(heading_level=3, carries_response_format=True)
 # to its default variant's text.
 _VARIANT_LAYOUTS: dict[str, _VariantLayout] = {
     "cli": _DEFAULT_LAYOUT,
-    "cli_condensed": _DEFAULT_LAYOUT,
     "cli_2026-07_v2": _DEFAULT_LAYOUT,
     "cli_2026-08_v3": _VariantLayout(heading_level=1, carries_response_format=False),
     "cli_ml4_2026-10_v2": _VariantLayout(
