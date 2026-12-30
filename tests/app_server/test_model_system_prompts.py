@@ -1142,50 +1142,6 @@ async def test_the_process_end_wake_line_comes_only_with_its_switch(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("variant", [None, "cli_condensed"])
-async def test_a_session_sends_the_prompt_variant_its_settings_name(
-    tmp_path: Path,
-    config_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    process_services: ProcessServices,
-    variant: str | None,
-) -> None:
-    """*Prepare*: A config file that names the condensed prompt, or no prompt.
-    *Do*: Start a session and run one turn through the Unified app server.
-    *Assert*: The model gets that variant's text, the default one's when none is
-    named, and the client's block; it gets nothing of the other variant.
-    """
-    pytest.importorskip("mistralai_vibe_local_harness.vibe")
-    from mistralai_vibe_local_harness.vibe import build_vibe_code_system_instructions
-    from mistralai_vibe_local_harness.vibe._system_instructions import (
-        FOREGROUND_SHELL_GUIDANCE,
-    )
-
-    monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
-    if variant is not None:
-        _write_settings(config_dir, {"system_prompt_id": variant})
-    recording = _RecordingModel()
-    monkeypatch.setattr(EXECUTE_COMPLETION, recording)
-
-    async with _client(process_services) as client:
-        session_id = await _start_session(client, tmp_path)
-        await _run_turn(client, session_id, "hi")
-
-    (request,) = recording.agent_requests
-    # The process tools' guidance may take the place of the foreground one.
-    before, after = build_vibe_code_system_instructions(variant=variant or "cli").split(
-        FOREGROUND_SHELL_GUIDANCE
-    )
-    assert before in request.system
-    assert after in request.system
-    assert "### Surface:" in request.system
-    assert ("the lowest number wins:" in request.system) is (variant is not None)
-    assert ("resolve in this order (lowest number wins):" in request.system) is (
-        variant is None
-    )
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("supports_images", [True, False])
 async def test_screenshot_guidance_follows_whether_the_model_sees_images(
     tmp_path: Path, supports_images: bool

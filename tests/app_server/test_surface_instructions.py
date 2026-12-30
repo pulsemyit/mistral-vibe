@@ -14,20 +14,9 @@ from vibe.utils import AgentEntrypoint
 pytest.importorskip("mistralai_vibe_local_harness.vibe")
 from mistralai_vibe_local_harness.vibe import build_vibe_code_system_instructions
 
-_VARIANTS = [
-    "cli",
-    "cli_condensed",
-    "cli_2026-07_v2",
-    "cli_2026-08_v3",
-    "cli_ml4_2026-10_v2",
-]
-_WITH_OVERRIDABLE_DEFAULTS = [
-    "cli",
-    "cli_condensed",
-    "cli_2026-07_v2",
-    "cli_ml4_2026-10_v2",
-]
-_WITH_RESPONSE_FORMAT = {"cli", "cli_condensed", "cli_2026-07_v2"}
+_VARIANTS = ["cli", "cli_2026-07_v2", "cli_2026-08_v3", "cli_ml4_2026-10_v2"]
+_WITH_OVERRIDABLE_DEFAULTS = ["cli", "cli_2026-07_v2", "cli_ml4_2026-10_v2"]
+_WITH_RESPONSE_FORMAT = {"cli", "cli_2026-07_v2"}
 _HEADINGS: dict[ClientSurface, str] = {
     "cli": "Surface: Vibe CLI",
     "desktop": "Surface: Vibe Desktop",

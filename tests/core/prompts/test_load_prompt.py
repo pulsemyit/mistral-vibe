@@ -24,6 +24,8 @@ def test_builtin_prompt_missing_on_disk_reports_a_changed_installation(
     assert "Must be one of the available prompts" not in message
 
 
-def test_unknown_prompt_id_is_still_reported_as_invalid() -> None:
+# `cli_condensed` shipped for a while: a config that still names it is refused.
+@pytest.mark.parametrize("prompt_id", ["no_such_prompt", "cli_condensed"])
+def test_unknown_prompt_id_is_still_reported_as_invalid(prompt_id: str) -> None:
     with pytest.raises(MissingPromptFileError, match="Must be one of the available"):
-        load_system_prompt("no_such_prompt")
+        load_system_prompt(prompt_id)

@@ -20,10 +20,8 @@ from vibe.app_server import _runtime as runtime_module
     ("variant", "prompt_file"),
     [
         ("cli", None),
-        ("cli_condensed", None),
         ("cli_2026-07_v2", None),
         ("cli", "cli.md"),
-        ("cli", "cli_condensed.md"),
         ("cli", "cli_2026-07_v2.md"),
     ],
 )
@@ -100,10 +98,6 @@ def test_every_bundled_prompt_with_shell_guidance_opens_it_with_the_foreground_g
         if SHELL_GUIDANCE_HEADING in path.read_text(encoding="utf-8")
     }
 
-    assert set(with_shell_section) == {
-        "cli.md",
-        "cli_condensed.md",
-        "cli_2026-07_v2.md",
-    }
+    assert set(with_shell_section) == {"cli.md", "cli_2026-07_v2.md"}
     for text in with_shell_section.values():
         assert text.count(FOREGROUND_SHELL_GUIDANCE) == 1
