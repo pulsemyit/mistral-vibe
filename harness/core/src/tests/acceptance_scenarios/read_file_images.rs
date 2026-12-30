@@ -566,3 +566,287 @@ fn ac7_programmatic_read_file_describes_the_image_media_type_and_size() {
         )
     );
 }
+
+/// The text Core adds before the call it makes again after an unreadable image.
+const UNREADABLE_IMAGE_FEEDBACK: &str = "<system>The model provider could not read an image, so the images added since your last reply were removed. Go on without them, and say that an image could not be read.</system>";
+
+fn continuing_runtime() -> SynchronousRuntime {
+    let mut value = serde_json::to_value(with_read_file(json!({"images": "native"}))).unwrap();
+    value["settings"]["turn"]["continue_after_unreadable_image"] = json!(true);
+    SynchronousRuntime::new(serde_json::from_value(value).expect("the setting deserializes"))
+}
+
+/// Calls `read_file` on `path` from the reply to `completion`, the model's call number
+/// `iteration`, and returns the next completion.
+fn read_image(
+    runtime: &mut SynchronousRuntime,
+    turn_id: &str,
+    completion: &Value,
+    path: &str,
+    iteration: u64,
+) -> Value {
+    let call = vec![tool_call(
+        &format!("call-read-{path}"),
+        "read_file",
+        json!({"path": path}),
+    )];
+    let read = runtime
+        .complete_with_tool_calls(
+            turn_id,
+            completion,
+            &call,
+            [runtime_tool("file_system.read_file", json!({"path": path}))],
+        )
+        .only_action();
+    let result = image_read_result(&read, path);
+    runtime
+        .apply(
+            result.clone(),
+            running(turn_id)
+                .dispatch(llm_call(iteration))
+                .observe_completed_tool_result(&read, &result, 1),
+        )
+        .only_action()
+}
+
+fn refusal(code: &str) -> Value {
+    json!({
+        "code": code,
+        "message": "the provider refused the request",
+        "retryable": false,
+        "details": {"status_code": 400},
+    })
+}
+
+/// Refuses `completion` for an unreadable image and returns the call Core makes again. It
+/// counts no iteration: the refused call returned no reply.
+fn refused_then_called_again(
+    runtime: &mut SynchronousRuntime,
+    turn_id: &str,
+    completion: &Value,
+    iteration: u64,
+) -> Value {
+    let again = runtime
+        .apply(
+            completion_failed(completion, &refusal("completion_image_rejected")),
+            running(turn_id).dispatch(llm_call(iteration)).observe(
+                agent_completion_candidate_discarded(turn_id, completion, "retry"),
+            ),
+        )
+        .only_action();
+    assert_ne!(again["action_id"], completion["action_id"]);
+    again
+}
+
+fn fails_the_turn(runtime: &mut SynchronousRuntime, turn_id: &str, completion: &Value, code: &str) {
+    let error = refusal(code);
+    runtime.apply(
+        completion_failed(completion, &error),
+        failed(turn_id, error.clone())
+            .observe(failed_candidate(turn_id, completion, &error))
+            .observe(turn_failed(turn_id, &error)),
+    );
+}
+
+/// The content of each tool message in the last model request.
+fn tool_contents(runtime: &SynchronousRuntime) -> Vec<Value> {
+    let (messages, _) = runtime.last_model_request();
+    messages
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .map(|message| message["content"].clone())
+        .collect()
+}
+
+fn noted_content(path: &str) -> Value {
+    json!([
+        {"type": "text", "text": image_output(path).to_string()},
+        {"type": "text", "text": REJECTED_IMAGE_NOTE},
+    ])
+}
+
+/// *Prepare*: A session that continues after an unreadable image, whose model read a picture
+/// that a request carried and the provider accepted, then a second one.
+/// *Do*: The provider refuses the next request for the image, and accepts the call made again.
+/// *Assert*: The same turn calls the model again and completes: the second picture is a note,
+/// the first one stays, and a note says an image could not be read.
+#[test]
+fn an_unreadable_image_is_replaced_and_the_turn_goes_on() {
+    let turn_id = "turn-continue-after-image";
+    let mut runtime = continuing_runtime();
+    let completion = runtime.start_turn(turn_id, "compare the pictures");
+    let completion = read_image(&mut runtime, turn_id, &completion, "first.png", 1);
+    let completion = read_image(&mut runtime, turn_id, &completion, "second.png", 2);
+
+    let usage = runtime.inspection_value()["token_usage"].clone();
+
+    let again = refused_then_called_again(&mut runtime, turn_id, &completion, 2);
+
+    // The refused call returned no usage, so it adds none.
+    assert_ne!(usage, Value::Null);
+    assert_eq!(runtime.inspection_value()["token_usage"], usage);
+    assert_eq!(
+        tool_contents(&runtime),
+        [image_content("first.png"), noted_content("second.png")]
+    );
+    let (messages, _) = runtime.last_model_request();
+    assert_json_subset(
+        &model_user_text(UNREADABLE_IMAGE_FEEDBACK),
+        messages.last().expect("the request holds messages"),
+    );
+    runtime.finish_turn_with_text(turn_id, &again, "done without it");
+}
+
+/// *Prepare*: As above, after one refusal the model reads another unreadable picture.
+/// *Do*: The provider refuses that request too, then the call made again.
+/// *Assert*: Each new call follows the replacement of an image the refused request held. The
+/// call made after the second one holds no image added since the last reply, so its refusal
+/// replaces nothing and fails the turn: no loop, whatever the provider answers.
+#[test]
+fn two_unreadable_images_in_one_turn_never_loop() {
+    let turn_id = "turn-two-unreadable-images";
+    let mut runtime = continuing_runtime();
+    let completion = runtime.start_turn(turn_id, "read the pictures");
+    let completion = read_image(&mut runtime, turn_id, &completion, "first.png", 1);
+    let completion = refused_then_called_again(&mut runtime, turn_id, &completion, 1);
+    let completion = read_image(&mut runtime, turn_id, &completion, "second.png", 2);
+    let completion = refused_then_called_again(&mut runtime, turn_id, &completion, 2);
+    assert_eq!(
+        tool_contents(&runtime),
+        [noted_content("first.png"), noted_content("second.png")]
+    );
+
+    fails_the_turn(
+        &mut runtime,
+        turn_id,
+        &completion,
+        "completion_image_rejected",
+    );
+}
+
+/// *Prepare*: A session that continues after an unreadable image, with no image in context.
+/// *Do*: The provider refuses the first request for an image.
+/// *Assert*: Nothing was replaced, so the turn fails after one call.
+#[test]
+fn a_refusal_that_replaces_no_image_fails_the_turn() {
+    let turn_id = "turn-nothing-to-replace";
+    let mut runtime = continuing_runtime();
+    let completion = runtime.start_turn(turn_id, "no picture here");
+
+    fails_the_turn(
+        &mut runtime,
+        turn_id,
+        &completion,
+        "completion_image_rejected",
+    );
+}
+
+/// *Prepare*: A session that continues after an unreadable image, and a read picture.
+/// *Do*: The provider refuses the request for another reason.
+/// *Assert*: The turn fails, as without the setting.
+#[test]
+fn another_refusal_still_fails_a_turn_that_would_continue_after_an_image() {
+    let turn_id = "turn-other-refusal";
+    let mut runtime = continuing_runtime();
+    let completion = runtime.start_turn(turn_id, "read the picture");
+    let completion = read_image(&mut runtime, turn_id, &completion, "first.png", 1);
+
+    fails_the_turn(&mut runtime, turn_id, &completion, "completion_rejected");
+}
+
+/// *Prepare*: A session that continues after an unreadable image, whose model reads a broken
+/// picture again each time it is called again.
+/// *Do*: The provider refuses each request that holds it.
+/// *Assert*: The turn calls the model again three times, then fails on the fourth refusal,
+/// also after a restore: the checkpoint keeps the count, and omits it while it is zero.
+#[test]
+fn a_turn_calls_again_at_most_three_times_after_unreadable_images() {
+    let turn_id = "turn-image-read-again-and-again";
+    let mut runtime = continuing_runtime();
+    let mut completion = runtime.start_turn(turn_id, "read the picture");
+    assert_eq!(
+        runtime.checkpoint_value()["turn"].get("unreadable_image_retries"),
+        None
+    );
+    for iteration in 1..=3 {
+        completion = read_image(&mut runtime, turn_id, &completion, "broken.png", iteration);
+        completion = refused_then_called_again(&mut runtime, turn_id, &completion, iteration);
+    }
+    let completion = read_image(&mut runtime, turn_id, &completion, "broken.png", 4);
+
+    assert_eq!(
+        runtime.checkpoint_value()["turn"]["unreadable_image_retries"],
+        3
+    );
+    let restored = runtime.preview_observations(completion_failed(
+        &completion,
+        &refusal("completion_image_rejected"),
+    ));
+    assert_eq!(restored[1]["type"], "turn_failed");
+    fails_the_turn(
+        &mut runtime,
+        turn_id,
+        &completion,
+        "completion_image_rejected",
+    );
+}
+
+/// *Prepare*: A session saved before the Runtime reported unreadable images: a turn read a
+/// broken picture and failed under `model_stream_failed`, which kept the picture.
+/// *Do*: The next turn's request is refused, now under the image code, then a third turn.
+/// *Assert*: One more turn is lost, and the third one's request holds no image.
+#[test]
+fn a_session_saved_with_an_unreadable_image_recovers_after_one_failed_turn() {
+    let turn_id = "turn-saved-before";
+    let mut runtime = SynchronousRuntime::new(with_read_file(json!({"images": "native"})));
+    let completion = runtime.start_turn(turn_id, "read the picture");
+    let completion = read_image(&mut runtime, turn_id, &completion, "broken.png", 1);
+    fails_the_turn(&mut runtime, turn_id, &completion, "model_stream_failed");
+
+    for (turn_id, message) in [("turn-lost", "go on"), ("turn-recovered", "go on again")] {
+        let completion = runtime
+            .apply(
+                user_message(turn_id, message, "queue"),
+                running(turn_id)
+                    .dispatch(llm_call(0))
+                    .observe(turn_started(turn_id, message)),
+            )
+            .only_action();
+        if turn_id == "turn-lost" {
+            fails_the_turn(
+                &mut runtime,
+                turn_id,
+                &completion,
+                "completion_image_rejected",
+            );
+        }
+    }
+
+    assert_eq!(tool_contents(&runtime), [noted_content("broken.png")]);
+}
+
+/// *Prepare*: As above, resumed with the setting on.
+/// *Do*: The next turn's request is refused under the image code.
+/// *Assert*: The same turn calls the model again, its request holding no image.
+#[test]
+fn a_session_saved_with_an_unreadable_image_goes_on_in_the_same_turn_when_set_to() {
+    let turn_id = "turn-saved-before-continues";
+    let next_turn_id = "turn-resumed";
+    let mut runtime = continuing_runtime();
+    let completion = runtime.start_turn(turn_id, "read the picture");
+    let completion = read_image(&mut runtime, turn_id, &completion, "broken.png", 1);
+    fails_the_turn(&mut runtime, turn_id, &completion, "model_stream_failed");
+    let completion = runtime
+        .apply(
+            user_message(next_turn_id, "go on", "queue"),
+            running(next_turn_id)
+                .dispatch(llm_call(0))
+                .observe(turn_started(next_turn_id, "go on")),
+        )
+        .only_action();
+
+    let again = refused_then_called_again(&mut runtime, next_turn_id, &completion, 0);
+
+    assert_eq!(tool_contents(&runtime), [noted_content("broken.png")]);
+    runtime.finish_turn_with_text(next_turn_id, &again, "done without it");
+}

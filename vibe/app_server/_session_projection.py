@@ -191,6 +191,8 @@ _HARNESS_ERROR_CODES: Final[dict[str, TurnErrorCode]] = {
     "images_not_supported": TurnErrorCode.IMAGES_NOT_SUPPORTED,
     "modality_not_supported": TurnErrorCode.IMAGES_NOT_SUPPORTED,
     "model_stream_failed": TurnErrorCode.BACKEND_ERROR,
+    # Core acts on this code; clients see a failed request, as before.
+    "completion_image_rejected": TurnErrorCode.BACKEND_ERROR,
     "model_refused": TurnErrorCode.REFUSAL,
     "model_stream_incomplete": TurnErrorCode.INCOMPLETE_STREAM,
     "model_unauthorized": TurnErrorCode.INVALID_API_KEY,

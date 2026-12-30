@@ -183,6 +183,7 @@ SETTING_GROUPS: tuple[tuple[str, str, frozenset[str]], ...] = (
             "output_limit_retries",
             "stop_repeated_reasoning",
             "repeated_tool_failure_note",
+            "continue_after_unreadable_image",
             "system_prompt_id",
             "title_prompt_id",
             "strict_config",

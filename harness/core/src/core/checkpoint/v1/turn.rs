@@ -74,6 +74,8 @@ enum CheckpointTurnStateRepr {
         model_input_ready: bool,
         #[serde(default, skip_serializing_if = "is_zero")]
         output_limit_retries: u32,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        unreadable_image_retries: u32,
         /// Absent when the Turn has none, as in checkpoints written before it existed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_type: Option<OutputType>,
@@ -130,6 +132,7 @@ impl CheckpointTurnState {
                     pending_context: capture_pending_context(&active.pending_context)?,
                     model_input_ready: active.model_input_ready,
                     output_limit_retries: active.output_limit_retries,
+                    unreadable_image_retries: active.unreadable_image_retries,
                     output_type: active.output_type.clone(),
                     delivered_steering: active.delivered_steering,
                     input_reduced: active.input_reduced,
@@ -190,6 +193,7 @@ impl CheckpointTurnState {
                 pending_context,
                 model_input_ready,
                 output_limit_retries,
+                unreadable_image_retries,
                 output_type,
                 delivered_steering,
                 input_reduced,
@@ -214,6 +218,7 @@ impl CheckpointTurnState {
                     output_limit_retries,
                     // Not saved: a restored turn starts the count again.
                     text_tool_call_retries: 0,
+                    unreadable_image_retries,
                     output_type,
                     delivered_steering,
                     input_reduced,

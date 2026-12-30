@@ -698,6 +698,8 @@ pub(crate) struct ActiveTurn {
     /// Agent completions this turn discarded because they reached the output
     /// token limit; bounded by `settings.turn.output_limit_recovery`.
     pub output_limit_retries: u32,
+    /// Calls this turn made again after the provider could not read an image.
+    pub unreadable_image_retries: u32,
     /// Agent completions discarded in a row because their text held a tool
     /// call written as text; reset when a completion is accepted. Not saved in
     /// the checkpoint: a restored turn starts it again.

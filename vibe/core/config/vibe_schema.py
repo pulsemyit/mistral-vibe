@@ -2084,6 +2084,14 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
             "blocked. Unified harness only."
         ),
     )
+    continue_after_unreadable_image: Annotated[bool, WithReplaceMerge()] = Field(
+        default=False,
+        description=(
+            "When the model provider cannot read an image, replace the images it "
+            "never accepted with a note and call the model again in the same turn, "
+            "at most 3 times a turn, instead of ending the turn. Unified harness only."
+        ),
+    )
     api_connect_timeout: Annotated[float, WithReplaceMerge()] = Field(
         default=10.0,
         deprecated="No longer used; remove this setting from your config.",

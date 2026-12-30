@@ -263,6 +263,7 @@ mod tests {
                     max_iterations: Some(8),
                     max_identical_tool_failures: None,
                     note_repeated_tool_failures: false,
+                    continue_after_unreadable_image: false,
                     post_compaction_context_percent: None,
                     output_limit_recovery: Default::default(),
                 },
