@@ -100,6 +100,7 @@ SETTING_GROUPS: tuple[tuple[str, str, frozenset[str]], ...] = (
         frozenset({
             "enabled_tools",
             "disabled_tools",
+            "keep_file_encoding",
             "mcp_servers",
             "enable_mcp",
             "enable_connectors",

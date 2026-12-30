@@ -51,6 +51,7 @@ SNIFF_BYTES = 4_096
 _FIRST_PRINTABLE = 0x20
 _DEL = 0x7F
 _C1_CONTROL_END = 0x9F
+_FIRST_NON_ASCII = 0x80
 DEFAULT_LINE_LIMIT = 2_000
 MAX_READ_BYTES = 64_000
 """The most bytes one ``read_file`` returns: the Agents SDK's ``MAX_FILE_BYTES``.
@@ -178,7 +179,7 @@ def resolve_path(
 
 
 def read_file(
-    path: Path, *, offset: int = 0, limit: int | None
+    path: Path, *, offset: int = 0, limit: int | None, keep_encoding: bool = False
 ) -> tuple[dict[str, Any], dict[str, str] | None]:
     """Read a text file window, trying each supported encoding in turn.
 
@@ -202,12 +203,19 @@ def read_file(
         mime_type = _image_mime_type(raw_prefix)
         if mime_type is not None:
             return _read_image(path, handle, raw_prefix, mime_type=mime_type)
-    for encoding in _candidate_encodings(raw_prefix):
+    encodings = _candidate_encodings(raw_prefix)
+    errors = "strict"
+    kept = _file_kept_encoding(path) if keep_encoding else None
+    if kept is not None:
+        # Decided on the whole file, as edit decides it, not on the window.
+        encodings = [_encoding_from_bom(raw_prefix) or kept.codec]
+        errors = "surrogateescape" if kept.damaged else "strict"
+    for encoding in encodings:
         if _has_binary_nul(raw_prefix, encoding):
             raise ValueError(f"Binary files are not supported: {path}")
         try:
             resolved_offset = _resolve_read_offset(
-                path, encoding=encoding, offset=offset
+                path, encoding=encoding, offset=offset, errors=errors
             )
             window = _read_content(
                 path,
@@ -215,6 +223,7 @@ def read_file(
                 offset=resolved_offset,
                 limit=limit,
                 count_lines=file_size_bytes <= MAX_COUNTED_FILE_BYTES,
+                errors=errors,
             )
         except UnicodeDecodeError:
             continue
@@ -414,7 +423,12 @@ def _past_listing_end_message(offset: int, entries: int) -> str:
 
 
 def write_file(
-    path: Path, content: str, *, sandbox: bool = False, workspace: Path | None = None
+    path: Path,
+    content: str,
+    *,
+    sandbox: bool = False,
+    workspace: Path | None = None,
+    keep_encoding: bool = False,
 ) -> tuple[dict[str, Any], str | None]:
     """Write ``content`` atomically; also return the text it replaced, if small.
 
@@ -433,11 +447,27 @@ def write_file(
         path, sandbox=sandbox, workspace=workspace
     )
     content = _from_lf(_to_lf(content), newline)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    _atomic_write_text(path, content, "utf-8", new_file_mode=0o666)
+    kept = _file_kept_encoding(path) if keep_encoding and file_existed else None
+    if kept is None:
+        data = content.encode("utf-8")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write_text(path, content, "utf-8", new_file_mode=0o666)
+    else:
+        if kept.damaged and "\ufffd" in content:
+            raise ValueError(
+                f"{path} has bytes that are not valid UTF-8, shown as U+FFFD."
+                " Writing the whole file would replace them. The file is"
+                " unchanged. Use edit on the other passages, which keeps them."
+            )
+        # The whole text is new, so nothing of a damaged file is carried over.
+        kept = kept._replace(damaged=False)
+        if kept.bom:
+            content = content.removeprefix("\ufeff")
+        data = _encode_kept(content, kept, path)
+        _atomic_write_text(path, kept.bom + content, kept.codec, new_file_mode=0o666)
     result = {
         "path": str(path),
-        "bytes_written": len(content.encode("utf-8")),
+        "bytes_written": len(data),
         "file_existed": file_existed,
     }
     return result, previous_content
@@ -451,6 +481,7 @@ def edit(
     replace_all: bool = False,
     sandbox: bool = False,
     workspace: Path | None = None,
+    keep_encoding: bool = False,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], str | None]:
     """Replace ``old_string`` with ``new_string``; return the result, line
     previews and the text the edit replaced.
@@ -468,7 +499,15 @@ def edit(
                 f"File exceeds {MAX_EDIT_FILE_SIZE_BYTES} byte edit limit: {path}"
             )
         raw = handle.read()
-    decoded, encoding = _decode_editable_text(raw, path)
+    kept = _kept_encoding(raw) if keep_encoding else None
+    if kept is None:
+        stored, encoding = _decode_editable_text(raw, path)
+        decoded = stored
+    else:
+        errors = "surrogateescape" if kept.damaged else "strict"
+        stored = raw[len(kept.bom.encode(kept.codec)) :].decode(kept.codec, errors)
+        decoded = stored.translate(_SHOWN_INVALID_BYTES) if kept.damaged else stored
+        encoding = "utf-8-sig" if kept.bom and kept.codec == "utf-8" else kept.codec
     previews: list[dict[str, Any]] = []
     warnings: list[str] = []
 
@@ -483,12 +522,22 @@ def edit(
             _dominant_newline(decoded)
             or new_file_newline(path, sandbox=sandbox, workspace=workspace)
         ),
+        stored=stored,
     )
 
-    if updated == decoded:
+    if updated == stored:
         warnings.append("the edit leaves the file unchanged")
-    else:
+    elif kept is None:
         _atomic_write_text(path, updated, encoding, new_file_mode=0o666)
+    else:
+        _encode_kept(updated, kept, path)
+        _atomic_write_text(
+            path,
+            kept.bom + updated,
+            kept.codec,
+            new_file_mode=0o666,
+            errors="surrogateescape" if kept.damaged else "strict",
+        )
 
     result = {"file": str(path), "lines_changed": lines_changed, "warnings": warnings}
     # Carried text is exact only when re-encoding it as UTF-8 reproduces the
@@ -496,7 +545,8 @@ def edit(
     # utf-8-sig strips the BOM on decode; keep it so the carried text still
     # re-encodes to the file's exact bytes. The text is the decoded file, not
     # its LF form, so it keeps the file's line endings.
-    if len(raw) > MAX_WRITE_PREVIOUS_CONTENT_BYTES:
+    # A damaged file's text cannot carry its invalid bytes.
+    if len(raw) > MAX_WRITE_PREVIOUS_CONTENT_BYTES or (kept and kept.damaged):
         previous_content = None
     elif encoding == "utf-8":
         previous_content = decoded
@@ -516,6 +566,7 @@ def _replace(
     previews: list[dict[str, Any]],
     *,
     default_newline: Callable[[], str],
+    stored: str | None = None,
 ) -> tuple[str, int]:
     if not old_string.removesuffix("\r"):
         raise ValueError("old_string cannot be empty")
@@ -531,7 +582,7 @@ def _replace(
 
     replacement_count = matches if replace_all else 1
     updated, passages = _replace_passages(
-        original, old_str, new_str, replacement_count, default_newline
+        original, old_str, new_str, replacement_count, default_newline, stored=stored
     )
     old_line_count = len(old_str.splitlines())
     new_line_count = len(new_str.splitlines())
@@ -554,7 +605,13 @@ def _replace(
 
 
 def _replace_passages(
-    original: str, old: str, new: str, count: int, default_newline: Callable[[], str]
+    original: str,
+    old: str,
+    new: str,
+    count: int,
+    default_newline: Callable[[], str],
+    *,
+    stored: str | None = None,
 ) -> tuple[str, list[tuple[str, str]]]:
     """Replace the first ``count`` matches of ``old`` in ``original``, leaving
     every other byte as it was.
@@ -564,7 +621,12 @@ def _replace_passages(
     ending of the passage it replaces, else the line ending of the line that
     passage ends on, else ``default_newline()``. Returns the new text and each
     (replaced passage, replacement) pair, both as written.
+
+    ``stored``, when given, is ``original`` with the invalid bytes it shows as
+    U+FFFD: the new text takes what it leaves out from there, and a passage
+    holding one of those bytes is refused.
     """
+    stored = original if stored is None else stored
     text = _to_lf(original)
     positions = _OriginalPositions(original)
     pieces: list[str] = []
@@ -585,10 +647,16 @@ def _replace_passages(
             or (line_end.group() if line_end is not None else None)
             or default_newline()
         )
-        pieces += [original[cursor:passage_start], _from_lf(new, newline)]
+        if stored[passage_start:passage_end] != passage:
+            raise ValueError(
+                "The text to replace holds bytes that are not valid UTF-8, shown"
+                " as U+FFFD, and replacing them would change them. The file is"
+                " unchanged. Edit the text around them instead."
+            )
+        pieces += [stored[cursor:passage_start], _from_lf(new, newline)]
         passages.append((passage, len(pieces) - 1))
         cursor = passage_end
-    pieces.append(original[cursor:])
+    pieces.append(stored[cursor:])
     _keep_line_breaks_apart(pieces)
     return "".join(pieces), [(passage, pieces[index]) for passage, index in passages]
 
@@ -866,7 +934,7 @@ def run_file_tool(request: Mapping[str, Any]) -> dict[str, Any]:
     when the tool runs in a sandbox rather than on the user's machine. Returns
     ``{"result": ..., "annotations": ...}``, plus ``image`` when the tool is
     ``read_file`` and ``previous_content`` with the pre-edit text when it is
-    ``edit``.
+    ``edit``. ``keep_encoding`` is the ``keep_file_encoding`` setting.
     """
     tool = request["tool"]
     arguments = request["arguments"]
@@ -892,16 +960,24 @@ def run_file_tool(request: Mapping[str, Any]) -> dict[str, Any]:
         # the resolver already resolved is used as given, so a link planted
         # there since is refused when opened.
         path = path.resolve()
+    keep_encoding = bool(request.get("keep_encoding", False))
     if tool == "read_file":
         result, image = read_file(
-            path, offset=arguments["offset"], limit=arguments["limit"]
+            path,
+            offset=arguments["offset"],
+            limit=arguments["limit"],
+            keep_encoding=keep_encoding,
         )
         return {"result": result, "annotations": None, "image": image}
     sandbox = bool(request.get("sandbox", False))
     workspace = Path(policy["cwd"]).expanduser().resolve()
     if tool == "write_file":
         result, previous_content = write_file(
-            path, arguments["content"], sandbox=sandbox, workspace=workspace
+            path,
+            arguments["content"],
+            sandbox=sandbox,
+            workspace=workspace,
+            keep_encoding=keep_encoding,
         )
         return {"result": result, "annotations": previous_content}
     result, previews, previous_content = edit(
@@ -911,6 +987,7 @@ def run_file_tool(request: Mapping[str, Any]) -> dict[str, Any]:
         replace_all=bool(arguments.get("replace_all", False)),
         sandbox=sandbox,
         workspace=workspace,
+        keep_encoding=keep_encoding,
     )
     return {
         "result": result,
@@ -978,14 +1055,16 @@ def _open_file(path: Path) -> tuple[IO[bytes], os.stat_result]:
     return handle, status
 
 
-def _open_text(path: Path, encoding: str) -> IO[str]:
+def _open_text(path: Path, encoding: str, errors: str = "strict") -> IO[str]:
     """Text counterpart of :func:`_open_bytes`."""
     return open(
-        path, encoding=encoding, errors="strict", newline="", opener=_no_follow_opener
+        path, encoding=encoding, errors=errors, newline="", opener=_no_follow_opener
     )
 
 
-def _resolve_read_offset(path: Path, *, encoding: str, offset: int) -> int:
+def _resolve_read_offset(
+    path: Path, *, encoding: str, offset: int, errors: str = "strict"
+) -> int:
     if offset >= 0:
         return offset
     if offset != -1:
@@ -994,7 +1073,7 @@ def _resolve_read_offset(path: Path, *, encoding: str, offset: int) -> int:
         )
 
     line_count = 0
-    with _open_text(path, encoding) as handle:
+    with _open_text(path, encoding, errors) as handle:
         for line_count, _line in enumerate(handle, start=1):  # noqa: B007 - counting only
             pass
     return max(line_count - 1, 0)
@@ -1016,7 +1095,13 @@ class _ReadWindow:
 
 
 def _read_content(
-    path: Path, *, encoding: str, offset: int, limit: int | None, count_lines: bool
+    path: Path,
+    *,
+    encoding: str,
+    offset: int,
+    limit: int | None,
+    count_lines: bool,
+    errors: str = "strict",
 ) -> _ReadWindow:
     """Read up to ``limit`` whole lines from ``offset``, within ``MAX_READ_BYTES``.
 
@@ -1030,8 +1115,11 @@ def _read_content(
     next_offset: int | None = None
     line_cut = False
 
-    with _open_text(path, encoding) as handle:
-        for line in handle:
+    with _open_text(path, encoding, errors) as handle:
+        for stored in handle:
+            line = (
+                stored if errors == "strict" else stored.translate(_SHOWN_INVALID_BYTES)
+            )
             index = lines
             lines += 1
             if index < offset:
@@ -1360,7 +1448,12 @@ def _looks_binary(text: str, raw: bytes, encoding: str) -> bool:
 
 
 def _atomic_write_text(
-    path: Path, content: str, encoding: str, *, new_file_mode: int
+    path: Path,
+    content: str,
+    encoding: str,
+    *,
+    new_file_mode: int,
+    errors: str = "strict",
 ) -> None:
     temporary_path: Path | None = None
     try:
@@ -1377,7 +1470,7 @@ def _atomic_write_text(
         )
         temporary_path = candidate
         with open(
-            descriptor, "w", encoding=encoding, errors="strict", newline=""
+            descriptor, "w", encoding=encoding, errors=errors, newline=""
         ) as handle:
             handle.write(content)
             handle.flush()
@@ -1391,6 +1484,95 @@ def _atomic_write_text(
         if temporary_path is not None:
             with contextlib.suppress(OSError):
                 temporary_path.unlink(missing_ok=True)
+
+
+# The byte ``surrogateescape`` could not decode, shown as U+FFFD: one character
+# for one, so positions in the shown text are positions in the stored text.
+_SHOWN_INVALID_BYTES = dict.fromkeys(range(0xDC80, 0xDD00), 0xFFFD)
+
+# Codecs with an explicit byte order, so a rewrite keeps the file's.
+_BOM_ENCODINGS = (
+    (codecs.BOM_UTF32_LE, "utf-32-le"),
+    (codecs.BOM_UTF32_BE, "utf-32-be"),
+    (codecs.BOM_UTF8, "utf-8"),
+    (codecs.BOM_UTF16_LE, "utf-16-le"),
+    (codecs.BOM_UTF16_BE, "utf-16-be"),
+)
+
+
+class _KeptEncoding(NamedTuple):
+    """How a text file is stored, for ``keep_file_encoding``."""
+
+    codec: str
+    bom: str
+    """``\\ufeff`` when the file starts with a byte order mark, else empty."""
+    damaged: bool
+    """UTF-8 but for some bytes, which stay as they are."""
+
+
+def _kept_encoding(raw: bytes) -> _KeptEncoding | None:
+    """The encoding to keep for a file holding ``raw``, or None for a binary
+    file or one in no supported encoding, handled as without the setting.
+
+    A file that is not valid UTF-8 is damaged UTF-8 when most of its non-ASCII
+    bytes belong to valid UTF-8 sequences, and cp1252 otherwise.
+    """
+    mark, codec = next(
+        ((mark, codec) for mark, codec in _BOM_ENCODINGS if raw.startswith(mark)),
+        (b"", "utf-8"),
+    )
+    bom = "\ufeff" if mark else ""
+    body = raw[len(mark) :]
+    damaged = False
+    try:
+        text = body.decode(codec)
+    except UnicodeDecodeError:
+        if codec != "utf-8":
+            return None
+        text = body.decode(codec, errors="surrogateescape")
+        invalid = sum("\udc80" <= character <= "\udcff" for character in text)
+        damaged = sum(byte >= _FIRST_NON_ASCII for byte in body) > 2 * invalid
+        if damaged:
+            text = text.translate(_SHOWN_INVALID_BYTES)
+        else:
+            # A byte order mark declares UTF-8: it is not text of another codec.
+            if mark:
+                return None
+            codec = "cp1252"
+            try:
+                text = body.decode(codec)
+            except UnicodeDecodeError:
+                return None
+    if _looks_binary(text, raw, _encoding_from_bom(raw) or codec):
+        return None
+    return _KeptEncoding(codec, bom, damaged)
+
+
+def _file_kept_encoding(path: Path) -> _KeptEncoding | None:
+    """:func:`_kept_encoding` of the file at ``path``, or None for a file that
+    cannot be read or is too large to edit.
+    """
+    try:
+        with _open_bytes(path) as handle:
+            raw = handle.read(MAX_EDIT_FILE_SIZE_BYTES + 1)
+    except OSError:
+        return None
+    return None if len(raw) > MAX_EDIT_FILE_SIZE_BYTES else _kept_encoding(raw)
+
+
+def _encode_kept(text: str, kept: _KeptEncoding, path: Path) -> bytes:
+    """``text`` as the file stores it, refusing what its encoding cannot hold."""
+    errors = "surrogateescape" if kept.damaged else "strict"
+    try:
+        return (kept.bom + text).encode(kept.codec, errors=errors)
+    except UnicodeEncodeError as exc:
+        character = (kept.bom + text)[exc.start]
+        raise ValueError(
+            f"{path} is encoded as {kept.codec}, which cannot hold"
+            f" U+{ord(character):04X} ({character!r}). The file is unchanged. Use"
+            " characters that encoding has, or convert the file to UTF-8 with a"
+            " command first if the change of encoding is wanted."
+        ) from None
 
 
 def _candidate_encodings(raw: bytes) -> list[str]:

@@ -573,3 +573,20 @@ async def test_a_command_cancelled_while_it_is_being_kept_is_stopped(
         await _until(lambda: session.processes()[0].status == "stopped")
     finally:
         await session.host.shutdown()
+
+
+async def test_the_file_encoding_setting_reaches_the_runtime(
+    tmp_path: Path,
+    config_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    process_services: ProcessServices,
+) -> None:
+    monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
+
+    async def derive(**settings: object) -> bool:
+        context = await _context(tmp_path, config_dir, process_services, **settings)
+        derived = context.derive(UnifiedSessionSettings())
+        return derived.adapter_config.keep_file_encoding
+
+    assert await derive() is False
+    assert await derive(keep_file_encoding=True) is True

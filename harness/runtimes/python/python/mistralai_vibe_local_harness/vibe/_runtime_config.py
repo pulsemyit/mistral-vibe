@@ -584,6 +584,9 @@ class LocalRuntimeAdapterConfig:
     # running, goes on as a background process instead of being killed. Only on
     # a POSIX host, in a Session that runs background processes.
     keep_timed_out_commands: bool = False
+    # read_file, edit and write_file keep the encoding and BOM of an existing
+    # file, and the invalid bytes of a damaged UTF-8 one.
+    keep_file_encoding: bool = False
     bypass_approval: bool = False
     # "classify" routes the call through the smart-approve risk classifier at
     # dispatch time; unlike the frozen ask/allow/deny gates it can be flipped on
@@ -872,6 +875,7 @@ _LOCAL_RUNTIME_ADAPTER_BEHAVIOR_FIELDS = frozenset({
     "process_authority",
     "release_processes_on_completion",
     "keep_timed_out_commands",
+    "keep_file_encoding",
     "bypass_approval",
     "tool_modes",
     "provided_tool_mode",

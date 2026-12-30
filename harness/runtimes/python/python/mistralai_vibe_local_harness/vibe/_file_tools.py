@@ -257,6 +257,7 @@ async def _run_file_tool(
         # A new file's default line ending comes from the platform on the
         # user's machine, and from nearby files in a sandbox.
         "sandbox": not on_host,
+        "keep_encoding": config.keep_file_encoding,
         "policy": _path_policy(
             config,
             authorized_path,

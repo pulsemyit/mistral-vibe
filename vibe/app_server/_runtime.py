@@ -3905,6 +3905,7 @@ class HarnessProcess:
                         command_environment=command_environment_mode,
                         sandboxed=sandbox is not None,
                     ),
+                    keep_file_encoding=config.keep_file_encoding,
                     process_authority=(
                         "host_shell" if workspace.path_space == "host" else "sandbox"
                     ),
