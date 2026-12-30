@@ -3988,15 +3988,16 @@ class HarnessProcess:
             )
             hooks = merge_client_hooks(hooks, session_client_hooks)
             hooks = merge_agents_md_hook(hooks)
-            # The reminders run first: a review then reads the final work. It checks
-            # more than the verification reminder asks for: never both.
-            if (
-                config.settle_open_choices
+            # The reminders, and the reply to a question, run first: a review then
+            # reads the final work. It checks more than the verification reminder
+            # asks for: never both.
+            holds_the_answer = (
+                (config.answer_unattended_question and options.headless)
+                or config.settle_open_choices
                 or config.try_neighbouring_cases
-                or (
-                    config.enable_verification_reminder
-                    and not config.enable_result_review
-                )
+            )
+            if holds_the_answer or (
+                config.enable_verification_reminder and not config.enable_result_review
             ):
                 hooks = merge_verification_hooks(hooks)
             if config.enable_result_review:
