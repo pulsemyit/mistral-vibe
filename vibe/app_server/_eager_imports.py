@@ -92,6 +92,7 @@ EAGER_IMPORTS: tuple[str, ...] = (
     "mistralai_vibe_local_harness.vibe._session_api_state",
     "mistralai_vibe_local_harness.vibe._session_api_transport",
     "mistralai_vibe_local_harness.vibe._subagents._configuration",
+    "mistralai_vibe_local_harness.vibe.adapters._provider_failure",
     "mistralai_vibe_local_harness.vibe.adapters.generic._anthropic",
     "mistralai_vibe_local_harness.vibe.adapters.generic._bedrock",
     "mistralai_vibe_local_harness.vibe.adapters.generic._openai_responses",
