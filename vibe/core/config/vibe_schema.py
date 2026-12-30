@@ -1471,6 +1471,17 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
             " finishes. Guidance only: it grants no permission."
         ),
     )
+    answer_unattended_question: Annotated[bool, WithReplaceMerge()] = Field(
+        default=False,
+        description=(
+            "In a headless run, when the last sentences of the final answer ask"
+            " you something, reply once that nobody can answer: to redo nothing if"
+            " the result is delivered, else to take the most likely reading, deliver"
+            " it and state the assumption. It approves nothing, and no reply is sent"
+            " when the question names a destructive or outward action. Read when a"
+            " session opens."
+        ),
+    )
     show_elapsed_time: Annotated[bool, WithReplaceMerge()] = Field(
         default=False,
         description=(

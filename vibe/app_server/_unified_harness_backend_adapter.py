@@ -15173,6 +15173,8 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             self._session_dir() / GOAL_NOTICES_FILENAME,
             persistent=self._persists_to_disk,
         )
+        # ``answer_unattended_question`` replies once in a run.
+        self._answered_question = False
         if self.runtime_host.runtime_type != "target":
             register_session(session.session_id, self._remind)
             register_clock(session.session_id, self._tell_elapsed_time)
@@ -15237,6 +15239,11 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             and not config.enable_result_review,
             open_choices=due.open_choices and config.settle_open_choices,
             neighbouring_cases=due.neighbouring_cases and config.try_neighbouring_cases,
+            # Only a headless run, which has no scheduler, has no one to answer.
+            unanswered_question=due.unanswered_question
+            and config.answer_unattended_question
+            and not self._scheduled_loops_enabled
+            and not self._answered_question,
         )
         if (
             not wanted
@@ -15245,6 +15252,7 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             or not await self.extend_turn(turn_id, wanted.note)
         ):
             return Reminders()
+        self._answered_question |= wanted.unanswered_question
         return wanted
 
     async def _tell_elapsed_time(self, turn_id: str, elapsed: str) -> str | None:

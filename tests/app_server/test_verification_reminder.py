@@ -55,6 +55,11 @@ _NOTE = "no command has run since the last modification"
 _SETTLE = "go back once over the choices you made"
 _NEIGHBOURS = "at least two cases that reach this cause in another way"
 _ENDING = "Then give your complete final answer"
+_REPLY = "nobody can reply: no one attends this run"
+_QUESTION = "Please confirm which of the two date formats I should use."
+_SECOND_QUESTION = "Which time zone should the report use?"
+_RISKY_QUESTION = "Should I delete the old records?"
+_NO_TEXT = SimpleNamespace(content=[])
 
 pytestmark = pytest.mark.timeout(60)
 
@@ -146,12 +151,17 @@ async def _run_turn(
     max_turns: int | None = None,
     max_tokens: int | None = None,
     max_price: float | None = None,
+    reply: bool | None = None,
+    headless: bool = False,
+    permissions: list[Any] | None = None,
 ) -> _Run:
     monkeypatch.setenv("VIBE_ENABLE_VERIFICATION_REMINDER", str(enabled).lower())
     if settle is not None:
         monkeypatch.setenv("VIBE_SETTLE_OPEN_CHOICES", str(settle).lower())
     if neighbours is not None:
         monkeypatch.setenv("VIBE_TRY_NEIGHBOURING_CASES", str(neighbours).lower())
+    if reply is not None:
+        monkeypatch.setenv("VIBE_ANSWER_UNATTENDED_QUESTION", str(reply).lower())
     monkeypatch.setattr(_local_actions, "execute_completion", model)
     # The host as the app server builds it, with the builtin hooks registered.
     process = HarnessProcess(HarnessFilesManager(sources=()), services=process_services)
@@ -164,6 +174,7 @@ async def _run_turn(
         max_turns=max_turns,
         max_session_tokens=max_tokens,
         max_price=max_price,
+        headless=headless,
     )
     async with (
         api_adapter(
@@ -171,6 +182,7 @@ async def _run_turn(
         ) as harness,
         forwarding(harness) as forwarded,
     ):
+        _note_permissions(harness.adapter, permissions)
         await harness.adapter.start_turn(
             TurnStartParams(
                 session_id=harness.adapter.session_id,
@@ -179,6 +191,7 @@ async def _run_turn(
         )
         await until(lambda: any(isinstance(e.event, TurnCompleted) for e in forwarded))
         [turn] = [e.event.turn for e in forwarded if isinstance(e.event, TurnCompleted)]
+        _note_permissions(harness.adapter, permissions)
         read = await harness.adapter.read(
             SessionReadParams(
                 session_id=harness.adapter.session_id, history=PageRequest(limit=100)
@@ -192,6 +205,12 @@ async def _run_turn(
             if isinstance(entry, PublicMessageEntry) and entry.role == "assistant"
         ],
     )
+
+
+def _note_permissions(adapter: Any, into: list[Any] | None) -> None:
+    if into is not None:
+        config = adapter._context.config_orchestrator.config
+        into.append((config.bypass_tool_permissions, repr(config.tools)))
 
 
 @pytest.mark.asyncio
@@ -328,6 +347,91 @@ async def test_the_last_turn_of_a_reminder_keeps_the_first_answer(
 )
 def test_is_documentation(path: str, documentation: bool) -> None:
     assert is_documentation(path) is documentation
+
+
+def _replies(model: _Model) -> int:
+    """How many reply notes the last model call read."""
+    return model.seen[-1].count(_REPLY)
+
+
+@pytest.mark.asyncio
+async def test_an_unattended_question_is_answered_once(
+    tmp_path: Path, process_services: ProcessServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """*Prepare*: A headless run with the setting on, whose model asks twice.
+
+    *Do*: Run the turn.
+
+    *Assert*: One reply, which approves nothing; the second question ends the run,
+    and the permissions are those the run started with.
+    """
+    model = _Model([_QUESTION, _SECOND_QUESTION])
+    permissions: list[Any] = []
+
+    run = await _run_turn(
+        tmp_path,
+        process_services,
+        monkeypatch,
+        model,
+        enabled=False,
+        reply=True,
+        headless=True,
+        permissions=permissions,
+    )
+
+    assert run.turn.status == "completed", run.turn.error
+    assert len(model.seen) == 2, model.seen[-1][-2000:]
+    assert _replies(model) == 1
+    assert "This reply is not an approval" in model.seen[-1]
+    assert run.answers == [_QUESTION, _SECOND_QUESTION]
+    before, after = permissions
+    assert before == after
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reply", "headless", "answer"),
+    [
+        pytest.param(False, True, _QUESTION, id="setting-off"),
+        pytest.param(None, True, _QUESTION, id="setting-default"),
+        pytest.param(True, False, _QUESTION, id="interactive"),
+        pytest.param(True, True, "The report is in out/report.md.", id="no-question"),
+        pytest.param(True, True, _RISKY_QUESTION, id="risky"),
+    ],
+)
+async def test_no_reply_is_sent(
+    tmp_path: Path,
+    process_services: ProcessServices,
+    monkeypatch: pytest.MonkeyPatch,
+    reply: bool | None,
+    headless: bool,
+    answer: str,
+) -> None:
+    model = _Model([answer])
+
+    run = await _run_turn(
+        tmp_path, process_services, monkeypatch, model, reply=reply, headless=headless
+    )
+
+    assert len(model.seen) == 1, model.seen[-1][-2000:]
+    assert run.answers == [answer]
+
+
+@pytest.mark.asyncio
+async def test_the_reply_shares_the_note_of_the_reminders_due(
+    tmp_path: Path, process_services: ProcessServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = _Model([_write("a.py"), _QUESTION])
+
+    run = await _run_turn(
+        tmp_path, process_services, monkeypatch, model, reply=True, headless=True
+    )
+
+    assert run.turn.status == "completed", run.turn.error
+    assert len(model.seen) == 3, model.seen[-1][-2000:]
+    assert _replies(model) == 1
+    assert model.seen[-1].count(_NOTE) == 1
+    assert model.seen[-1].count(_ENDING) == 1
 
 
 def _settle_counts(model: _Model) -> list[int]:
@@ -671,13 +775,17 @@ async def test_only_a_root_session_is_reminded(root: bool) -> None:
     review = cast(Any, handlers.post_agent_turn[VERIFICATION_ANSWER_HOOK_BINDING_ID])
 
     await record(call, context)
-    await review(cast(Any, None), context)
+    answer = SimpleNamespace(candidate=SimpleNamespace(message=_NO_TEXT))
+    await review(cast(Any, answer), context)
 
     assert sent == ([Reminders(open_choices=True)] if root else [])
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name", ["settle_open_choices", "try_neighbouring_cases"])
+@pytest.mark.parametrize(
+    "name",
+    ["settle_open_choices", "try_neighbouring_cases", "answer_unattended_question"],
+)
 async def test_strict_config_accepts_the_settings(tmp_path: Path, name: str) -> None:
     assert not VibeConfigSchema.model_fields[name].default
     path = tmp_path / "config.toml"

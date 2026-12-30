@@ -1,4 +1,4 @@
-"""Builtin hooks that remind the model, once each, of three things before it finishes.
+"""Builtin hooks that hold the model's final answer for a note, once for each reason.
 
 - ``enable_verification_reminder``: verify what it changed. Due when a file that
   is not documentation was modified after the last shell command.
@@ -9,11 +9,14 @@
   its cause than the reported one. Due when the Turn modified a file that is not
   documentation; whether that corrected a defect is left to the model.
 
+- ``answer_unattended_question``: in a headless run, answer once a final answer
+  that asks the user something (see ``_unanswered_question``).
+
 A ``post_tool_call`` hook records these facts per Turn. When the model then gives
 its final answer, a ``post_agent_turn`` hook asks the Session to add one model-only
 note to the Turn, which holds every reminder due: the Core keeps the answer and the
-Turn goes on. The decision rests on the Turn's tool calls only, never on the words
-of the answer or of the user.
+Turn goes on. The reminders rest on the Turn's tool calls only, never on the words
+of the answer or of the user. Only the reply to a question reads the answer.
 
 With ``enable_result_review``, the hook runs before the review, which skips an
 answer that a note follows and so reads the final work.
@@ -44,6 +47,7 @@ from mistralai_vibe_local_harness.protocol import (
     RustPostToolCallHookResult,
     RustPostToolCallOutput,
     RustRuntimeBuiltinToolCall,
+    RustTextContentBlock,
     RustToolSuccessResult,
 )
 from mistralai_vibe_local_harness.vibe import (
@@ -52,6 +56,7 @@ from mistralai_vibe_local_harness.vibe import (
     HookContext,
     HookHandlers,
 )
+from vibe.app_server._unanswered_question import asks_the_user, concerns_risky_action
 from vibe.utils import VIBE_WARNING_TAG
 
 VERIFICATION_TOOL_HOOK_BINDING_ID = "builtin:verification_facts"
@@ -113,6 +118,19 @@ _NEIGHBOURING_CASES = (
 )
 
 
+# The reply ``answer_unattended_question`` sends. It never approves anything. A
+# headless run prints its last answer only, so a delivered result is given again.
+_UNANSWERED_QUESTION = (
+    "Your answer asks the user something, and nobody can reply: no one attends this"
+    " run. If the requested result is already delivered, redo nothing: only give"
+    " your answer again without the question, since only your next message is kept."
+    " Otherwise take the most likely reading, deliver the requested result and state"
+    " the assumption you made. This reply is not an approval: do not run a"
+    " destructive action, change a shared system or do anything that needs a"
+    " permission or an approval you do not have. Leave that undone and say so."
+)
+
+
 @dataclass(frozen=True, slots=True)
 class Reminders:
     """The reminders due after an answer, or those a note held."""
@@ -120,14 +138,22 @@ class Reminders:
     verification: bool = False
     open_choices: bool = False
     neighbouring_cases: bool = False
+    unanswered_question: bool = False
 
     def __bool__(self) -> bool:
-        return self.verification or self.open_choices or self.neighbouring_cases
+        return (
+            self.verification
+            or self.open_choices
+            or self.neighbouring_cases
+            or self.unanswered_question
+        )
 
     @property
     def note(self) -> str:
         parts: list[str] = []
         ending = "Then give your complete final answer."
+        if self.unanswered_question:
+            parts.append(_UNANSWERED_QUESTION)
         if self.open_choices:
             parts.append(_OPEN_CHOICES)
         if self.neighbouring_cases:
@@ -207,6 +233,15 @@ def _affordable(context: HookContext) -> bool:
     )
 
 
+def _awaits_the_user(hook_input: RustCompletionHookInput) -> bool:
+    answer = "".join(
+        part.text
+        for part in hook_input.candidate.message.content
+        if isinstance(part, RustTextContentBlock)
+    )
+    return asks_the_user(answer) and not concerns_risky_action(answer)
+
+
 def verification_hook_handlers() -> HookHandlers:
     """The Host-global builtin registry payload for ``configure_hook_handlers``."""
     facts: dict[str, _TurnFacts] = {}
@@ -247,13 +282,14 @@ def verification_hook_handlers() -> HookHandlers:
         current = turn_facts(context)
         ref = _SESSIONS.get(context.session_id)
         remind = None if ref is None else ref()
+        due = replace(current.due, unanswered_question=_awaits_the_user(hook_input))
         if (
-            current.due
+            due
             and remind is not None
             and context.keep_answer is not None
             and _affordable(context)
         ):
-            sent = await remind(current.turn_id, current.due)
+            sent = await remind(current.turn_id, due)
             current.sent_verification |= sent.verification
             current.sent_open_choices |= sent.open_choices
             current.sent_neighbouring_cases |= sent.neighbouring_cases
