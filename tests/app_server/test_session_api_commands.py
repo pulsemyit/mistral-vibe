@@ -888,6 +888,7 @@ _KNOWN_LOCAL_FIELDS = frozenset({
     "request_sent_sink",
     # Session settings, independent of the model route.
     "keep_timed_out_commands",
+    "keep_file_encoding",
     "retry_long_replies",
     "network_outage_wait_s",
     "dead_connection_timeout_s",

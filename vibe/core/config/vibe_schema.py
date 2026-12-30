@@ -1858,6 +1858,14 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
             " enable_background_processes."
         ),
     )
+    keep_file_encoding: Annotated[bool, WithReplaceMerge()] = Field(
+        default=False,
+        description=(
+            "Keep the encoding and BOM of an existing file when a file tool"
+            " edits or rewrites it, and keep a damaged UTF-8 file's invalid"
+            " bytes. Text the encoding cannot hold is refused."
+        ),
+    )
     enable_subagents: Annotated[bool, WithReplaceMerge()] = Field(
         default=True,
         description=(
