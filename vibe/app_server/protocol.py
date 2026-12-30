@@ -1262,11 +1262,32 @@ class ResultReviewPoint(ProtocolModel):
     point: str
 
 
+class ResultReviewTokens(ProtocolModel):
+    """The tokens one result review used. ``cached`` is part of ``input``."""
+
+    input: int = 0
+    cached: int = 0
+    output: int = 0
+
+
 class ResultReviewRecord(ProtocolModel):
-    """What one result review said. ``sent`` when it made the agent work again."""
+    """What one result review said and used.
+
+    ``sent`` when it made the agent work again. ``error`` says why one that
+    ``failed`` broke off or never ran. ``model`` is the provider model the
+    reviewer called, absent when it called none; ``tokens``, ``cost`` (in
+    dollars, at that model's prices) and ``steps`` are what it used.
+
+    The CLI exports a record as sent: keep every key a single word.
+    """
 
     failed: bool = False
+    error: str | None = None
     sent: bool = False
+    model: str | None = None
+    tokens: ResultReviewTokens = Field(default_factory=ResultReviewTokens)
+    cost: float = 0.0
+    steps: int = 0
     defects: list[ResultReviewDefect] = Field(default_factory=list)
     downgraded: list[ResultReviewDefect] = Field(default_factory=list)
     remarks: list[str] = Field(default_factory=list)
@@ -1282,7 +1303,8 @@ class ResultReviewRun(ProtocolModel):
     answer. ``remarks`` counts what was only reported, ``restoredFiles`` the
     files put back after a review altered them. ``usage``, ``costUsd`` and
     ``steps`` are the reviewers' own: the session's count none of them.
-    ``records`` holds what the latest reviews said, oldest first.
+    ``records`` holds what the latest reviews said and used, each with its
+    model, oldest first.
     """
 
     reviews: int = 0

@@ -233,7 +233,7 @@ class RunResultReview(BaseModel):
     ``sent_back`` counts the reviews that made the agent work again, ``failed``
     those that broke off. ``usage``, ``cost_usd`` and ``steps`` are the
     reviewers' own; the run's count none of them. ``records`` holds what the
-    latest reviews said.
+    latest reviews said, each with its own model, tokens and cost.
     """
 
     model_config = ConfigDict(extra="forbid")

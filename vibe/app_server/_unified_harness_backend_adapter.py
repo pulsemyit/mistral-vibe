@@ -14836,6 +14836,8 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         # after the newer turn is already the latest.
         self._interrupt_reasons: dict[str, str] = {}
         self._model_calls = 0
+        # The models those calls went to, in first-called order.
+        self._models_called: dict[str, None] = {}
         # Per-turn file snapshots answering rewind restores: the harness
         # runtime writes files itself, so the adapter records disk states at
         # the turn boundaries its own state updates observe. A sandboxed
@@ -15270,6 +15272,35 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         if self.runtime_host.runtime_type != "target":
             self._result_review = ResultReview(self, host)
 
+    @property
+    def models_called(self) -> tuple[str, ...]:
+        return tuple(self._models_called)
+
+    def _reviewer_settings(self) -> SessionSettings:
+        """What a reviewer runs on: this session's settings, on the model
+        ``result_review_model`` names if any.
+
+        That model takes the session's thinking level if it offers it, else it
+        keeps its own.
+        """
+        settings = replace(self.settings(), model=self._session_model().alias)
+        orchestrator = self._context.config_orchestrator
+        config = orchestrator.config
+        if not (name := config.result_review_model.strip()):
+            return settings
+        alias = config.resolve_model_name(name)
+        if alias == settings.model:
+            return settings
+        model = config.models.get(alias)
+        level = settings.reasoning_effort
+        if (
+            model is None
+            or level not in model.thinking_levels
+            or not model_thinking_is_session_writable(orchestrator, alias)
+        ):
+            level = None
+        return replace(settings, model=alias, reasoning_effort=level)
+
     async def review_subject(self, turn_id: str) -> ReviewSubject | None:
         """What a review of the running turn needs, None when it takes none.
 
@@ -15302,9 +15333,10 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             messages=tuple(messages),
             started_at=turn.started_at / 1000,
             cwd=self._cwd_path(),
-            settings=replace(self.settings(), model=self._session_model().alias),
+            settings=self._reviewer_settings(),
             tools=tools,
             open_points=config.result_review_open_points,
+            names_model=bool(config.result_review_model.strip()),
         )
 
     async def _user_messages(self) -> list[str]:
@@ -32683,6 +32715,7 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         for payload in self._context.request_sent.drain():
             if payload.purpose == "agent" and payload.turn_id in self._root_turn_ids:
                 self._model_calls += 1
+                self._models_called[payload.model] = None
             self._session_telemetry.record_request_sent(
                 model=payload.model,
                 nb_context_chars=payload.nb_context_chars,

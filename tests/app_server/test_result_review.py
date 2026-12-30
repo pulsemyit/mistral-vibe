@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
+from itertools import pairwise
 import json
 import os
 from pathlib import Path
@@ -120,6 +121,9 @@ class _Model:
         self._reviewer = iter(reviewer)
         self.agent_saw: list[tuple[str, ...]] = []
         self.reviewer_saw: list[str] = []
+        # The model and thinking level of each call.
+        self.agent_routes: list[tuple[str, str]] = []
+        self.reviewer_routes: list[tuple[str, str]] = []
 
     async def __call__(
         self, action: Any, messages: Any, _tools: Any, config: Any, **_kwargs: Any
@@ -133,11 +137,14 @@ class _Model:
             turn_id=action.turn_id,
         )
         seen = repr(messages)
+        route = config.active_model
         if REVIEWER_INSTRUCTIONS.splitlines()[0][:60] in seen:
             self.reviewer_saw.append(seen)
+            self.reviewer_routes.append((route.model, route.thinking))
             step = next(self._reviewer)
         else:
             self.agent_saw.append(tuple(repr(message) for message in messages))
+            self.agent_routes.append((route.model, route.thinking))
             step = next(self._agent)
         if isinstance(step, Exception):
             raise step
@@ -223,6 +230,8 @@ async def _run_turn(
     open_points: bool = False,
     settle: bool = False,
     neighbours: bool = False,
+    settings: Mapping[str, str] | None = None,
+    agent: str | None = None,
 ) -> _Run:
     work = tmp_path / "work"
     work.mkdir(exist_ok=True)
@@ -232,8 +241,12 @@ async def _run_turn(
     monkeypatch.setenv("VIBE_RESULT_REVIEW_OPEN_POINTS", str(open_points).lower())
     monkeypatch.setenv("VIBE_SETTLE_OPEN_CHOICES", str(settle).lower())
     monkeypatch.setenv("VIBE_TRY_NEIGHBOURING_CASES", str(neighbours).lower())
+    for name, value in (settings or {}).items():
+        monkeypatch.setenv(f"VIBE_{name.upper()}", value)
     monkeypatch.setattr(_local_actions, "execute_completion", model)
-    options = SessionOptions(cwd=str(work), auto_approve=True, max_turns=max_turns)
+    options = SessionOptions(
+        cwd=str(work), auto_approve=True, max_turns=max_turns, agent=agent
+    )
     async with _session(tmp_path, services, options) as (host, harness):
         adapter = harness.adapter
         async with forwarding(harness) as forwarded:
@@ -1065,6 +1078,201 @@ def test_data_the_agent_wrote_is_not_given(tmp_path: Path) -> None:
     assert documents.holder_of(point) is None
 
 
+_MODELS = {
+    "fast": {
+        "name": "fast-1",
+        "provider": "mistral",
+        "thinking": "low",
+        "thinking_levels": ["low", "high"],
+        "input_price": 1.0,
+        "output_price": 10.0,
+    },
+    "strong": {
+        "name": "strong-1",
+        "provider": "mistral",
+        "thinking": "high",
+        "thinking_levels": ["low", "high"],
+        "input_price": 100.0,
+        "output_price": 1000.0,
+    },
+    # Does not offer the session's level.
+    "deep": {
+        "name": "deep-1",
+        "provider": "mistral",
+        "thinking": "high",
+        "thinking_levels": ["medium", "high"],
+    },
+}
+_FAST = ("fast-1", "low")
+
+
+def _on_fast(reviewer: str = "", **settings: str) -> dict[str, str]:
+    """The settings of a session on ``fast``, reviewed by ``reviewer``."""
+    return {
+        "models": json.dumps(_MODELS),
+        "active_model": "fast",
+        "result_review_model": reviewer,
+    } | settings
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reviewer", "route"),
+    [
+        pytest.param("", _FAST, id="unset"),
+        pytest.param("fast", _FAST, id="the-session's"),
+        pytest.param("strong", ("strong-1", "low"), id="takes-the-session's-level"),
+        pytest.param("deep", ("deep-1", "high"), id="keeps-its-own-level"),
+    ],
+)
+async def test_the_reviewer_runs_on_the_named_model_and_the_agent_on_its_own(
+    tmp_path: Path,
+    process_services: ProcessServices,
+    monkeypatch: pytest.MonkeyPatch,
+    reviewer: str,
+    route: tuple[str, str],
+) -> None:
+    model = _Model(
+        [_write("out.txt", "1.23456"), "done", _write("out.txt", "1.23"), "fixed"],
+        [_bash(_CHECK), _report(), _CLEAN],
+    )
+
+    run = await _run_turn(
+        tmp_path, process_services, monkeypatch, model, settings=_on_fast(reviewer)
+    )
+
+    assert run.answers == ["done", "fixed"]
+    assert model.reviewer_routes == [route] * 3
+    # Before and after the review, on a prefix that did not change.
+    assert model.agent_routes == [_FAST] * 4
+    for before, after in pairwise(model.agent_saw):
+        assert after[: len(before)] == before
+    review = run.read.result_review
+    assert review is not None
+    assert [record.model for record in review.records] == [route[0]] * 2
+
+
+@pytest.mark.asyncio
+async def test_each_review_has_its_own_tokens_at_its_models_prices(
+    tmp_path: Path, process_services: ProcessServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = _Model(
+        [_write("out.txt", "1.23456"), "done", _write("out.txt", "1.23"), "fixed"],
+        [_bash(_CHECK), _report(), _CLEAN],
+    )
+
+    run = await _run_turn(
+        tmp_path, process_services, monkeypatch, model, settings=_on_fast("strong")
+    )
+
+    review = run.read.result_review
+    assert review is not None
+    # A call reads 10 tokens and writes 5.
+    assert [
+        (record.steps, record.tokens.input, record.tokens.output)
+        for record in review.records
+    ] == [(2, 20, 10), (1, 10, 5)]
+    assert [record.cost for record in review.records] == [
+        pytest.approx(0.012),
+        pytest.approx(0.006),
+    ]
+    assert review.cost_usd == pytest.approx(0.018)
+    assert (review.usage.input_tokens, review.usage.output_tokens) == (30, 15)
+
+
+def _pinned_agent(tmp_path: Path) -> dict[str, str]:
+    agents = tmp_path / "agents"
+    agents.mkdir()
+    (agents / "pinned.toml").write_text(
+        'description = "Brings its model"\nactive_model = "fast"\n'
+    )
+    return {"agent_paths": json.dumps([str(agents)])}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reviewer", "settings", "error"),
+    [
+        pytest.param("missing", {}, "Unknown model: missing", id="unknown"),
+        pytest.param(
+            "strong",
+            {"allowed_models": '["fast-1", "deep-1"]'},
+            "strong cannot be picked",
+            id="not-allowed",
+        ),
+    ],
+)
+async def test_a_model_that_cannot_be_picked_skips_the_review(
+    tmp_path: Path,
+    process_services: ProcessServices,
+    monkeypatch: pytest.MonkeyPatch,
+    reviewer: str,
+    settings: dict[str, str],
+    error: str,
+) -> None:
+    model = _Model([_write("out.txt", "1.23456"), "done"])
+
+    run = await _run_turn(
+        tmp_path,
+        process_services,
+        monkeypatch,
+        model,
+        settings=_on_fast(reviewer, **settings),
+    )
+
+    _assert_skipped(run, model, reviewer, error)
+    # Not on another model either.
+    assert model.reviewer_routes == []
+
+
+@pytest.mark.asyncio
+async def test_an_agent_that_brings_its_model_skips_the_review(
+    tmp_path: Path, process_services: ProcessServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = _Model([_write("out.txt", "1.23456"), "done"])
+
+    run = await _run_turn(
+        tmp_path,
+        process_services,
+        monkeypatch,
+        model,
+        settings=_on_fast("strong", **_pinned_agent(tmp_path)),
+        agent="pinned",
+    )
+
+    _assert_skipped(run, model, "strong", "agent runs fast, not strong")
+    assert model.reviewer_routes == []
+
+
+@pytest.mark.asyncio
+async def test_a_model_the_account_refuses_skips_the_review(
+    tmp_path: Path, process_services: ProcessServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refusal = RuntimeError("this account has no access to strong-1")
+    model = _Model([_write("out.txt", "1.23456"), "done"], [refusal])
+
+    run = await _run_turn(
+        tmp_path, process_services, monkeypatch, model, settings=_on_fast("strong")
+    )
+
+    _assert_skipped(run, model, "strong", "no access to strong-1")
+    assert model.reviewer_routes == [("strong-1", "low")]
+
+
+def _assert_skipped(run: _Run, model: _Model, reviewer: str, error: str) -> None:
+    assert run.turn.status == "completed", run.turn.error
+    assert run.answers == ["done"]
+    assert model.agent_routes == [_FAST] * 2
+    review = run.read.result_review
+    assert review is not None
+    assert (review.reviews, review.sent_back, review.failed) == (1, 0, 1)
+    [record] = review.records
+    assert record.failed
+    assert error in (record.error or "")
+    assert record.tokens.input == 0
+    assert any(f"No result review by {reviewer}: " in text for text in run.warnings)
+
+
 @pytest.mark.asyncio
 async def test_strict_config_accepts_the_setting(tmp_path: Path) -> None:
     assert not VibeConfigSchema.model_fields["enable_result_review"].default
@@ -1073,6 +1281,7 @@ async def test_strict_config_accepts_the_setting(tmp_path: Path) -> None:
     path.write_text(
         "strict_config = true\nenable_result_review = true\n"
         "result_review_open_points = true\n"
+        'result_review_model = "strong"\n'
     )
 
     user = UserConfigLayer(path=path)
@@ -1082,9 +1291,13 @@ async def test_strict_config_accepts_the_setting(tmp_path: Path) -> None:
 
     assert orchestrator.config.enable_result_review
     assert orchestrator.config.result_review_open_points
+    assert orchestrator.config.result_review_model == "strong"
+    assert VibeConfigSchema.model_fields["result_review_model"].default == ""
     root = Path(_result_review.__file__).parents[1]
     skill = root / "plugins/builtins/vibe/skills/vibe/SKILL.md"
-    assert "\nresult_review_open_points = false" in skill.read_text(encoding="utf-8")
+    documented = skill.read_text(encoding="utf-8")
+    assert "\nresult_review_open_points = false" in documented
+    assert '\nresult_review_model = ""' in documented
 
 
 def test_a_defect_needs_a_quoted_requirement_a_run_command_and_a_difference() -> None:

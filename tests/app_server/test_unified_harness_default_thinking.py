@@ -556,3 +556,30 @@ async def test_picking_the_default_lands_when_another_session_removes_the_level_
     assert (
         adapter._context.config_orchestrator.config.models[_LARGE].thinking == "medium"
     )
+
+
+@pytest.mark.asyncio
+async def test_the_reviewers_model_may_be_a_catalog_alias(
+    tmp_path: Path,
+    config_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    process_services: ProcessServices,
+) -> None:
+    """*Prepare*: A session on a local model, and a catalog alias of Mistral
+    Large 4 as the reviewer's model.
+    *Do*: Read what the reviewer runs on.
+    *Assert*: The model the alias names, as when the session picks it.
+    """
+    pytest.importorskip("mistralai_vibe_local_harness.vibe")
+    monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
+    local = {"name": "local-model", "provider": "mistral", "alias": "local"}
+    adapter = await _adapter(
+        tmp_path,
+        config_dir,
+        process_services,
+        models=[local],
+        active_model="local",
+        result_review_model=_ALIAS,
+    )
+
+    assert adapter._reviewer_settings().model == _LARGE
